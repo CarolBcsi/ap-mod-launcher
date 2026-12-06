@@ -1,0 +1,11 @@
+// Options of azur-en-patch.dll, read when it is built (tools\build-dll.cmd). A launcher that hosts the
+// patch has its own options and does not read this file.
+.{
+    // Windows virtual-key code that switches between English and Japanese text while the
+    // game runs (0x78 is F9; 0 turns the hotkey off).
+    .language_toggle_key = 0x78,
+    // Draw English text with the font embedded from assets/fonts.
+    .english_font = true,
+    // Do not draw the player's UID in the corner of the screen.
+    .hide_uid = true,
+}

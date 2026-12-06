@@ -62,25 +62,49 @@ PLAY
 
 
 ENGLISH
-Switch "English translation" on and choose one of the two translations under it:
-- Launcher translation: the community translation of acedus and phist_, patched into the
-  game files like your edits. It covers the game text, the menus and buttons and the
-  start-up messages; lines a game update adds stay Japanese until they are translated.
-- Azur EN Patch by kowa-lski (https://gitlab.com/kowa-lski/azur-en-patch): a separate,
-  more complete translation that runs inside the game. When you press Start, the
-  launcher starts the game and loads the patch's DLL into it (DLL injection, the way XXMI
-  mods are loaded); the game files stay original. The game runs as administrator (the
-  official launcher starts it that way too), so with the patch Windows asks once per
-  Start whether AP Mod Launcher may make changes: choose Yes. The launcher then starts
-  the game as administrator and loads the patch. F9 switches between English and
-  Japanese while you play. The patch checks that it fits the game version and leaves
-  the game Japanese if it does not; kowa-lski publishes signed releases that follow game
-  updates. The launcher brings the newest release with it and looks for a newer one when
-  you choose the patch (Settings > Azur EN Patch > Check for update); every release is
-  checked against kowa-lski's signature before it is used. The patch writes its log to
-  azur-en-patch.log in the game folder.
+Switch "English translation" on and choose how it is applied:
+- Game files: the launcher's own translation, patched into the game files like your
+  edits. It covers the game text, the menus and buttons, the start-up messages and the
+  account and payment screens. It is one database on GitHub
+  (github.com/ph1-st/ap-mod-launcher, folder translation). When a new version is out,
+  for example after a game update, the launcher downloads it by itself when it starts.
+  Settings > Translation shows the version; there you can switch that off or press
+  Check now. Lines a game update adds stay Japanese until a new version has them, or
+  until you translate them yourself (TRANSLATING NEW LINES below).
+- In-game: the same translation, loaded into the game while it runs by the launcher's
+  own English DLL (english-dll folder; a fork of the Azur EN Patch by kowa-lski). It also
+  covers text the game puts together itself (numbers filled in, names joined) and, with
+  live translation, new lines (below). When you press Start, the launcher starts the game
+  and loads the DLL into it (DLL injection, the way XXMI mods are loaded); the game files
+  stay original. The game runs as administrator (the official launcher starts it that way
+  too), so Windows asks once per Start whether AP Mod Launcher may make changes: choose
+  Yes. F9 switches between English and Japanese while you play. The DLL is made for one
+  game build and leaves the game Japanese on any other; a launcher update follows game
+  updates (Game files keeps working meanwhile). Its log is
+  workspace\english-dll\run\ap-english.log.
   WARNING: the game's anti-cheat (ACE) could detect a DLL loaded into the game. The
   launcher asks before you use it the first time. Use it at your own risk.
+
+
+TRANSLATING NEW LINES
+Settings > Translation > Scan game text reads every Japanese line of the game (about a
+minute; nothing is changed) and lists the ones the translation does not have yet.
+Choose a translator below it to translate them on this PC:
+- Claude (an Anthropic API key), or ChatGPT or any server with the OpenAI chat API,
+  including local models: Ollama (http://localhost:11434/v1), LM Studio
+  (http://localhost:1234/v1) or llama.cpp. They read the lines around each line and
+  use the translation's names.
+- DeepL or Google Translate (Cloud Translation API key): line by line.
+Press Save, then Translate missing lines: the launcher first says how many lines (and
+for Claude about what it costs) and sends nothing until you agree. The English is kept
+in workspace\translation\local.jsonl and fills the translation's gaps from the next
+Start; every line is checked first (tags and placeholders kept, no Japanese left).
+Keys are stored encrypted for your Windows account and are only sent to the
+translator you chose.
+Live translation while I play (In-game English only): the text the game shows without
+English is sent to that translator while you play and appears in English the next time
+the game shows it (a line on screen at that moment stays as it is). It is kept in
+workspace\translation\live.jsonl.
 
 
 GAME UPDATES - IMPORTANT
@@ -91,8 +115,9 @@ before updating: it puts the original files back first.
 After an update the launcher catches up by itself the next time it opens (or when you
 press Start): it reads the new game files and builds new and changed characters again,
 usually in a minute or two. Your edits are applied to the new models. The launcher's
-English translation is made for one game version; after an update it is skipped until a
-new translation is available. The Azur EN Patch checks the game version itself.
+English translation finds every line by its Japanese text, so it still applies after an
+update; lines the update adds stay Japanese until a new translation version has them.
+The Azur EN Patch checks the game version itself.
 If the launcher says the game has not finished updating, the game still has to download
 some of its files. It does that the next time it starts:
 1. Switch off your edits and the English translation.
@@ -129,8 +154,9 @@ GOOD TO KNOW
 
 
 CREDITS
-Launcher translation: acedus (acedy) and phist_ (ph1st). Azur EN Patch: kowa-lski
-(GNU AGPLv3, included unmodified with its source in the english-dll folder; loaded with
-3dmloader from XXMI by SpectrumQT, GNU GPLv3). Launcher window design adapted from
-kowa-lski's azur-en-patch launcher. Editor: Blender (blender.org).
+Translation: acedus (acedy) and phist_ (ph1st), and the game's own English for start-up
+messages and account screens. In-game English: a fork of the Azur EN Patch by
+kowa-lski (GNU AGPLv3; its source, licence and notice are in the english-dll folder;
+loaded with 3dmloader from XXMI by SpectrumQT, GNU GPLv3). Launcher window design adapted
+from kowa-lski's azur-en-patch launcher. Editor: Blender (blender.org).
 See THIRD-PARTY.txt for licences.

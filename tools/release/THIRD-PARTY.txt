@@ -11,7 +11,7 @@ Launcher window (launcher\MainWindow.xaml, AP Mod Launcher.exe)
   source is in the launcher folder (App.cs, Overlay.cs, MainWindow.xaml, app.manifest,
   build.ps1) and at https://github.com/ph1-st/ap-mod-launcher.
   Only the window design is shared. The launcher loads nothing into the game except the
-  Azur EN Patch below, and only when the player chooses it.
+  in-game English below, and only when the player chooses it.
 
 Blender (blender\app)
   GNU General Public License v3 or later, see blender\app\Blender 5.3\license.
@@ -27,22 +27,23 @@ Python (python)
   helper (fmod_toolkit) is replaced by a small stand-in: the FMOD library it loads is
   not included (these tools never export audio).
 
-English translation (english)
+English translation (translation)
   acedus (acedy): translations, the menu and button texts and the asset replacer approach.
   phist_ (ph1st): translations, the start-up messages and the GTHud HUD translation tool
-  (MIT).
-  Curated combination of their published work; all credit goes to them.
+  (MIT). The start-up messages and the account and payment screens use the game's own
+  English where it has one.
 
-Azur EN Patch (english-dll)
-  English translation patch by kowa-lski, https://gitlab.com/kowa-lski/azur-en-patch.
-  GNU Affero General Public License v3. Included unmodified as published: the signed
-  release package (english-dll\azur-en-patch-standalone.zip, with LICENSE and the
-  complete source in azur-en-patch-source.zip) and its signed manifest
-  (english-dll\release-stable.json); see english-dll\NOTICE.txt. The package contains
+In-game English (english-dll)
+  ap-english.dll: a modified version of the Azur EN Patch by kowa-lski
+  (https://gitlab.com/kowa-lski/azur-en-patch), GNU Affero General Public License v3 (see
+  english-dll\LICENSE and english-dll\NOTICE, which lists the changes). Its complete
+  source is english-dll\ap-english-source.zip and the dll folder at
+  https://github.com/ph1-st/ap-mod-launcher. It embeds MinHook (BSD 2-Clause) and fonts
+  under the SIL Open Font License 1.1 (their licences are in the source).
   3dmloader.dll from XXMI-Libs-Package v1.3.3 by SpectrumQT, built on 3Dmigoto
   (https://github.com/SpectrumQT/XXMI-Libs-Package), GNU General Public License v3;
-  provenance and licence in vendor\3dmloader inside the package. Loaded into the game
-  only when the player chooses it as the English translation.
+  provenance and licence in english-dll\3dmloader. Loaded into the game only when the
+  player chooses the In-game English.
 
 Game content
   No game files are included: character models, artwork and catalogs are built on your

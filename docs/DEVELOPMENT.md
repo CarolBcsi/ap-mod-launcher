@@ -126,9 +126,13 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1   # -> AP Mod Launch
 
 - **Your edits**: switch on the edits (model mods) to load; one per outfit. The pencil
   reopens an edit in the editor.
-- **English translation**, with two choices: **Launcher translation** (the community
-  translation in `english\`, patched into the game files) or **Azur EN Patch by
-  kowa-lski** (loaded into the game, see below). **Remove skirts / tails on every edit**.
+- **English translation**, applied one of two ways: **Game files** (the translation
+  database in `translation\`, patched into the game files) or **In-game** (the same
+  translation in our English DLL, loaded into the game, see below). **Remove skirts / tails
+  on every edit**. Settings > Translation shows the database version, downloads newer
+  ones (at start and with **Check now**), has **Scan game text**, and a translator
+  (Claude, ChatGPT or a local model, DeepL, Google) with **Translate missing lines**
+  (`docs/TRANSLATION_PLAN.md`).
 - **Start** (or **Apply & Start** when the choice changed) patches the game files
   (with backup) and starts the game normally. Settings has **Restore original game
   files**, the folders, the log and the background picker.
@@ -144,48 +148,49 @@ The window's design is adapted from kowa-lski's English patch launcher
 (<https://gitlab.com/kowa-lski/azur-en-patch>, GNU AGPLv3); the `launcher` folder is
 under that licence, the rest of the project stays MIT.
 
-**Azur EN Patch** (`src/ap_modding/english_dll.py`): kowa-lski's English patch is one DLL
-that hooks the game's text functions while the game runs, so the game files stay original.
-It is all kowa-lski's work (GNU AGPLv3); the launcher only starts it, the way their own
-launcher does:
+**In-game English** (`src/ap_modding/english_dll.py`, the DLL in `dll\`): our fork of the
+Azur EN Patch by kowa-lski (GNU AGPLv3; `dll\NOTICE` lists the changes), one DLL that hooks
+the game's text functions while the game runs, so the game files stay original. Its English
+is the launcher's translation database, not a table built into it:
 
-- The release build bundles their newest signed release unmodified in `english-dll\`
-  (`azur-en-patch-standalone.zip` with its licence and complete source, the signed
-  `release-stable.json` and a notice). Settings > Azur EN Patch > **Check for update**
-  (and a check in the background when the patch is chosen) gets newer releases from their
-  signed channel into `workspace\english-dll\downloads`.
-- Every release is checked like their launcher checks it (`launcher/ReleaseSecurity.cs`,
-  `Updater.cs` in their repository): RSA-4096 PKCS#1 v1.5 signature over
-  `AzurEnPatch/release/v2\n` + payload with their key pinned in
-  `src/ap_modding/data/english_dll_trust.json`, the payload's fields and dates (a release
-  from the channel must not have expired, nor be older than the newest one seen), the
-  package's SHA-256, its package list, the DLL against the signed hash and 3dmloader.dll
-  against the hash their scripts pin.
-- `apply --english-dll --launch` installs the edits without the file translation. It then
-  starts the game as administrator, because the game wants administrator rights. Its
-  protection shell (`AzurPromiliaJPBase.dll`, TenProtect) restarts a game started without
-  them with `runas` and ends the first process. A patch loaded into that first process is
-  lost, and the game goes on in Japanese. The official launcher and kowa-lski's both run
-  as administrator for this reason.
-- The elevated step: `apply` runs `AP Mod Launcher.exe --english-start <game> <result>
-  <progress>` with ShellExecuteEx `runas` (`english_dll.run_elevated`), which shows one
-  Windows prompt. That copy (`EnglishStart` in `App.cs`) runs `launcher_api english-start`.
-  The command checks the release again, starts the game, finds its process by the exe's
-  full path, unpacks the newest release into `workspace\english-dll\<sha>` and calls
-  `Inject(pid, dll, 15)` of their bundled 3dmloader.dll (XXMI's direct mode). Progress
-  lines and the result come back through the two files, which must be in
-  `workspace\launcher`.
-- If the prompt is declined or the step fails, the game is started normally, without the
-  patch. If the game still moves to a new process, the patch is loaded into the new one
-  (up to three processes). The launcher checks whether the game still runs in the process
-  list, not through a process handle: the anti-cheat can take a handle's rights away,
-  which looked as if the game had closed. The patch then writes
-  `azur-en-patch-status-<pid>.json` beside the DLL (ready, or an error code such as
-  `UnsupportedClient`), which the launcher shows, and its log to `azur-en-patch.log` in the
-  game folder. A problem with the patch never fails the start: the game runs in Japanese
-  and its patched files still go back when it closes.
-- The game's anti-cheat (ACE) could detect an injected DLL; the launcher asks once before
-  the patch is first chosen. F9 switches English/Japanese in the game.
+- `tools\build_release.py` tests and builds it with Zig 0.16 (`zig build test`, `zig build
+  dll -Doptimize=ReleaseSmall` in `dll\`; a copy of Zig is in `build-tools\`) and ships
+  `english-dll\`: `ap-english.dll`, 3dmloader.dll (XXMI-Libs-Package v1.3.3, pinned by its
+  SHA-256), the licences, the complete source (`ap-english-source.zip`) and `ingame.json`
+  (both files' SHA-256 and the game build the DLL supports).
+- `apply --english-dll` checks both files against `ingame.json` and prepares
+  `workspace\english-dll\run\`: the DLL, the loader and the translation as the DLL reads
+  it, written from the database and this PC's local lines (`ap-english-jp.bin`, the
+  account screens in `ap-english-native-jp.bin`, live lines in `ap-english-live-jp.bin`;
+  the catalog format is in `dll\src\english-jp.zig`). The catalogs are written again only
+  when the translation's fingerprint changes. Every Start also removes what launchers
+  before 1.0 kept in `workspace\english-dll\` of the Azur EN Patch (its downloads and
+  unpacked releases, `english_dll.retire_azur_en_patch`).
+- The game wants administrator rights: its protection shell (`AzurPromiliaJPBase.dll`,
+  TenProtect) restarts a game started without them with `runas` and ends the first
+  process, and a DLL loaded into that first process is lost. So `apply ... --launch` runs
+  `AP Mod Launcher.exe --english-start <game> <result> <progress>` with ShellExecuteEx
+  `runas` (`english_dll.run_elevated`, one Windows prompt). That copy (`EnglishStart` in
+  `App.cs`) runs `launcher_api english-start`: it checks the prepared DLL again, starts
+  the game, finds its process by the exe's full path and calls `Inject(pid, dll, 15)` of
+  3dmloader.dll (XXMI's direct mode). Progress lines and the result come back through two
+  files in `workspace\launcher`.
+- If the prompt is declined or the step fails, the game is started normally, in Japanese.
+  If the game moves to a new process, the DLL is loaded into the new one (up to three).
+  The launcher checks whether the game runs in the process list, not through a process
+  handle (the anti-cheat can take a handle's rights away). The DLL writes
+  `ap-english-status-<pid>.json` (ready, or an error code such as `UnsupportedClient` or
+  `TranslationMissing`), `ap-english.log` and `ap-english-missing.utf16` (text it found no
+  English for) beside itself. A problem never fails the start.
+- Live translation (Settings > Translation, off by default): after a start with the DLL,
+  the window runs `launcher_api live-translate` (`english_dll.live_session`) until the
+  game closes. It translates what the DLL lists with the chosen translator, keeps it in
+  `workspace\translation\live.jsonl` and rewrites the live catalog, which the DLL reads
+  again within two seconds; such a line is English the next time the game shows it.
+- The DLL supports one client revision (`dll\src\text_compatibility.zig`); a game update
+  that changes the game's code needs its addresses updated (`dll\README.md`).
+- The game's anti-cheat (ACE) could detect an injected DLL; the In-game choice's tooltip
+  says so (no prompt). F9 switches English/Japanese in the game.
 
 **Start** patches the game files and starts the game; when the game closes, the launcher
 puts the original files back (and does so at its next start if it was closed while the game
@@ -261,8 +266,8 @@ python tools\publish_release.py --asset dist\AP-Mod-Launcher-<v>-release.json `
 launchers' update check only sees published releases.
 
 The older Tk launcher is still there: `apmod gui`. Tick the model mods and,
-optionally, **English** (the community English patch by acedus and phist_,
-read from `english\`), then **Apply & Launch**. Applying a different
+optionally, **English** (the launcher's translation database, in the game
+files), then **Apply & Launch**. Applying a different
 selection builds it first (from the original files) and then swaps it in;
 **Restore originals** undoes everything. Only one mod per outfit can be
 ticked. New exports appear in the list automatically. **Remove skirts** and
@@ -376,10 +381,15 @@ src/ap_modding/
   anim.py           AnimationClip decoding for motion previews
   modbuild.py       apply a mod to every detail level, stage patched packs
   patchset.py       combine changes from several sources into one install
-  english.py        optional English layer: game text, menu labels, start-up messages
-                    (data in english\, rebuilt by tools\update_english.py)
-  english_dll.py    the other English choice: kowa-lski's Azur EN Patch (signed releases,
-                    loaded into the game after it starts)
+  translation_db.py the translation database (translation\ in the repository): format,
+                    the newest copy (shipped or downloaded), local lines, updates
+  textscan.py       every Japanese line of the game, as the game stores it; coverage
+  translators.py    translators for missing lines (Claude, OpenAI-style, DeepL, Google),
+                    keys stored with DPAPI, checks, workspace\translation\local.jsonl
+  english.py        English in the game files: game text, menu labels, start-up
+                    messages, account screens (from the database)
+  english_dll.py    the In-game English: our DLL (dll\) prepared with the translation,
+                    loaded into the game after it starts; live translation
   selection.py      build any combination of mods + English
   installer.py      install with backup, status, restore, launch
   launcher_api.py   back end of the launcher window (launcher\App.cs)

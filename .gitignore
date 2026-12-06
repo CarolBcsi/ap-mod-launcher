@@ -14,3 +14,9 @@ workspace/
 # launcher build output
 /AP Mod Launcher.exe
 launcher/App.ico
+# local only: the DLL's build output, Zig, the private lore book and wiki work
+dll/zig-out/
+dll/.zig-cache/
+build-tools/
+lorebook/
+wiki-translation/

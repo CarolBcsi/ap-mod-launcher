@@ -71,9 +71,7 @@ class Launcher:
         check.pack(anchor="w", padx=8, pady=4)
         if not have_english:
             check.state(["disabled"])
-            ttk.Label(tr_box, text=translation.reason).pack(
-                anchor="w", padx=8
-            )
+            ttk.Label(tr_box, text=translation.reason).pack(anchor="w", padx=8)
 
         buttons = ttk.Frame(root)
         buttons.pack(fill="x", **pad)

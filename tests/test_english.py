@@ -8,51 +8,35 @@ from types import SimpleNamespace
 import pytest
 from Crypto.Cipher import AES
 
-from ap_modding import english
+from ap_modding import english, translation_db
 from ap_modding.english import (
-    available,
     find_pool,
+    fits,
     format_codes,
-    load_translation,
     number_templates,
     replace_object,
     resolve,
+    sdk_english,
     startup_english,
     text_asset_bytes,
     translate,
+    translation_table,
 )
 from ap_modding.installation import GameInstall
 from ap_modding.mmap_container import AES_IV, AES_KEY, xor_mmap_in_place
+from ap_modding.translation_db import Entry
 
 
-def _translation_data(folder: Path) -> None:
-    folder.mkdir(parents=True)
-    for name in (
-        "strings.translatable.jsonl",
-        "ui_text.json",
-        "startup_text.json",
-        "client-1.0.2.json",
-    ):
-        (folder / name).write_text("{}", encoding="utf-8")
-
-
-def test_translation_resolver_prefers_packaged_data_and_falls_back_to_legacy(tmp_path: Path):
-    program, legacy = tmp_path / "english", tmp_path / "workspace" / "english"
-    _translation_data(legacy)
-    status = resolve(program=program, legacy=legacy)
-    assert status.enabled and status.path == legacy and status.source == "legacy"
-    _translation_data(program)
-    status = resolve(program=program, legacy=legacy)
-    assert status.enabled and status.path == program and status.source == "program"
-
-
-def test_incomplete_translation_data_is_reported(tmp_path: Path):
-    program = tmp_path / "english"
-    program.mkdir()
-    (program / "strings.translatable.jsonl").write_text("", encoding="utf-8")
-    assert not available(program)
-    status = resolve(program=program, legacy=tmp_path / "legacy")
-    assert not status.enabled and "incomplete" in status.reason
+def test_the_newer_translation_copy_is_used(tmp_path: Path):
+    program, downloaded = tmp_path / "translation", tmp_path / "workspace" / "translation"
+    status = resolve(program=program, workspace=downloaded)
+    assert not status.enabled and "missing" in status.reason
+    translation_db.write(program, [Entry("確定", "OK")], "2026.12.06.1", "3330236")
+    status = resolve(program=program, workspace=downloaded)
+    assert status.enabled and status.path == program and status.version == "2026.12.06.1"
+    translation_db.write(downloaded, [Entry("確定", "Confirm")], "2026.12.10.1", "3330236")
+    status = resolve(program=program, workspace=downloaded)
+    assert status.path == downloaded and status.source == "downloaded"
 
 
 def _text_pack() -> bytes:
@@ -144,15 +128,10 @@ def test_spaces_the_game_puts_around_a_line_are_kept():
     assert translate(b"  ", table, {}) == (None, False)
 
 
-def test_dialogue_translations_survive_split_lines_and_changed_whitespace(tmp_path: Path):
+def test_dialogue_translations_survive_split_lines_and_changed_whitespace():
     jp = "first Japanese line\nsecond Japanese line"
     en = "First English line.\nSecond English line."
-    (tmp_path / "strings.translatable.jsonl").write_text(
-        '{"jp": "first Japanese line\\nsecond Japanese line", '
-        '"en": "First English line.\\nSecond English line."}\n',
-        encoding="utf-8",
-    )
-    table = load_translation(tmp_path)
+    table = translation_table([(jp, en)])
 
     assert translate(jp.encode(), table, {}) == (en.encode(), False)
     assert translate(b"second Japanese line", table, {}) == (b"Second English line.", False)
@@ -166,15 +145,22 @@ def test_dialogue_translations_survive_split_lines_and_changed_whitespace(tmp_pa
     )
 
 
-def test_a_split_line_alias_is_not_used_when_its_translation_is_ambiguous(tmp_path: Path):
-    (tmp_path / "strings.translatable.jsonl").write_text(
-        '{"jp":"same\\none","en":"Same A.\\nOne."}\n'
-        '{"jp":"same\\ntwo","en":"Same B.\\nTwo."}\n',
-        encoding="utf-8",
-    )
-    table = load_translation(tmp_path)
+def test_a_split_line_alias_is_not_used_when_its_translation_is_ambiguous():
+    table = translation_table([("same\none", "Same A.\nOne."), ("same\ntwo", "Same B.\nTwo.")])
 
     assert translate(b"same", table, {}) == (None, False)
+
+
+def test_skipped_and_untranslated_lines_are_not_in_the_game_text_table(tmp_path: Path):
+    entries = [
+        Entry("確定", "OK"),
+        Entry("剧情", "", status="skip"),
+        Entry("开发用", "Dev label", status="skip"),
+        Entry("同じ", "同じ"),
+    ]
+    translation_db.write(tmp_path, entries, "2026.12.06.1", "")
+    db = translation_db.load(tmp_path, tmp_path / "none")
+    assert translation_table(db.pairs()) == {"確定".encode(): b"OK"}
 
 
 def test_start_up_messages_change_only_the_japanese_column():
@@ -187,7 +173,7 @@ def test_start_up_messages_change_only_the_japanese_column():
         "untranslated,x,x,,そのまま,x\n"
     )
     english = {"retry": 'Retry, "now"', "needs_space": "{0} of space needed", "wrong_code": "Get"}
-    new, count = startup_english(text, english)
+    new, count = startup_english(text, lambda jp, place: english.get(place.split("/", 1)[1]))
     assert count == 3
     old_rows = list(csv.reader(io.StringIO(text)))
     new_rows = list(csv.reader(io.StringIO(new)))
@@ -202,6 +188,64 @@ def test_start_up_messages_change_only_the_japanese_column():
     for old, row in zip(old_rows, new_rows, strict=True):
         assert old[:jp] + old[jp + 1 :] == row[:jp] + row[jp + 1 :]
     assert new.startswith("﻿") and '"다시 시도"' in new  # untouched fields stay verbatim
+
+
+def test_the_databases_start_up_english_comes_before_the_games_own():
+    text = "key,chs,cht,en,jp,kr\nalert_title,a,b,Alert,警告,c\nok,a,b,OK,確定,c\n"
+    english = {"startup/alert_title": "Warning"}
+    new, count = startup_english(text, lambda jp, place: english.get(place))
+    assert count == 2
+    assert [row[4] for row in csv.reader(io.StringIO(new))][1:] == ["Warning", "OK"]
+
+
+def test_account_screen_values_are_replaced_and_nothing_else():
+    text = (
+        "﻿///初期化\r\n"
+        "Init_failed=初期化に失敗しました\r\n"
+        "//login\r\n"
+        "login_last=前回のログイン {0}分前\r\n"
+        "login_wrong={0}分前\r\n"
+        "pay_note=お支払い=確定\r\n"
+        "untranslated=そのまま\r\n"
+    )
+    english = {
+        "初期化に失敗しました": "Initialization failed",
+        "前回のログイン {0}分前": "Last login {0} min ago",
+        "{0}分前": "minutes ago",  # lost the {0}: stays Japanese
+        "お支払い=確定": "Payment = confirmed",
+        "初期化": "Init",  # a comment line is never changed
+    }
+    new, count = sdk_english(text, lambda jp, place: english.get(jp))
+    assert count == 3
+    assert new == (
+        "﻿///初期化\r\n"
+        "Init_failed=Initialization failed\r\n"
+        "//login\r\n"
+        "login_last=Last login {0} min ago\r\n"
+        "login_wrong={0}分前\r\n"
+        "pay_note=Payment = confirmed\r\n"
+        "untranslated=そのまま\r\n"
+    )
+
+
+def test_an_sdk_value_never_gets_a_line_break():
+    new, count = sdk_english("a=確定\n", lambda jp, place: "OK\nnow")
+    assert (new, count) == ("a=確定\n", 0)
+
+
+def test_a_translation_fits_only_with_the_same_codes():
+    assert fits("{0} left", "残り{0}") and not fits("left", "残り{0}")
+    assert not fits("{0} {0} left", "残り{0}") and not fits("%s %d", "%d")
+    assert fits("{1:N0} of {0}", "{0}の{1:N0}") and not fits("{1} of {0}", "{0}の{1:N0}")
+    assert not fits("", "確定") and not fits("  ", "確定") and not fits(None, "確定")
+    assert not fits("確定", "確定")
+
+
+def test_named_codes_may_appear_more_or_less_often():
+    jp = "{playerName}さん、{playerName}さんこそ<color={highlight}>天命</color>"
+    assert fits("You're my <color={highlight}>destiny</color>, {playerName}.", jp)
+    assert fits("You're my destiny.", jp)
+    assert not fits("You're my destiny, {userName}.", jp)  # a name the game does not fill
 
 
 def _serialized(objects: dict[int, bytes]) -> tuple[bytes, dict[int, tuple[int, int]]]:

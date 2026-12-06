@@ -1,0 +1,15 @@
+.{
+    .name = .ap_english,
+    .version = "1.0.0",
+    .minimum_zig_version = "0.16.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "config.zon",
+        "LICENSE",
+        "assets",
+        "src",
+        "vendor",
+    },
+    .fingerprint = 0x10e5f8f9a402edb2, // this fork's own
+}

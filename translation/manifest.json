@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": "2026.12.06.4",
+  "game": "3330236",
+  "file": "english.jsonl",
+  "size": 19798699,
+  "sha256": "35dcbbf5ea44c5152e3d348ec43671e1842a63f5ee820814f751dfe16f22d9ab",
+  "entries": 83108,
+  "status": {
+    "reviewed": 76166,
+    "official": 168,
+    "machine": 2533,
+    "skip": 4241
+  }
+}

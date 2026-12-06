@@ -1,233 +1,220 @@
-import base64
-import hashlib
 import json
-import zipfile
+import os
+import struct
 from pathlib import Path
 
 import pytest
 
-from ap_modding import english_dll
-from ap_modding.english_dll import Release, ReleaseError
-
-DATA = Path(__file__).parent / "data"
-SIGNED = (DATA / "english_dll_release_23.json").read_text(encoding="utf-8")
-PAYLOAD = json.loads(base64.b64decode(json.loads(SIGNED)["payload"]))
-CACHE = Path(__file__).resolve().parents[1] / "dist" / "cache" / "english-dll"
-CACHED_PACKAGE = CACHE / f"{PAYLOAD['sha256']}.zip"  # build_release.py keeps it there
+from ap_modding import english_dll, translation_db
+from ap_modding.english_dll import ReleaseError
+from ap_modding.translation_db import Entry
 
 
-def _now() -> int:  # while release 23 was current
-    return PAYLOAD["published_utc"] + 3600
+def _status(folder: Path, pid: int, state: str, code: str = "") -> None:
+    report = {"application": "ap-english-status-v1", "pid": pid, "state": state, "code": code}
+    (folder / f"ap-english-status-{pid}.json").write_text(json.dumps(report), "utf-8")
 
 
-def test_release_23_verifies_with_the_pinned_key():
-    info = english_dll.read_release(SIGNED, allow_expired=False, now=_now())
-    assert info == PAYLOAD
-    assert info["release_version"] == 23
-    assert info["dll_sha256"].startswith("a9738cc10aee")
+# --------------------------------------------------------------------------- catalogs
+def test_many_hashes_at_once_equal_the_simple_hash():
+    blobs = [b"", b"a", "ペイペイ".encode("utf-16-le"), bytes(range(256)) * 9, b"\x00\xff" * 3]
+    assert english_dll._hashes(blobs) == [english_dll.fnv1a64(b) for b in blobs]
+    assert english_dll.fnv1a64(b"") == english_dll.FNV_OFFSET
 
 
-def test_an_expired_release_is_refused_as_update_but_kept_on_this_pc():
-    later = PAYLOAD["expires_utc"] + 1
-    with pytest.raises(ReleaseError, match="expired"):
-        english_dll.read_release(SIGNED, allow_expired=False, now=later)
-    assert english_dll.read_release(SIGNED, allow_expired=True, now=later)["release_version"] == 23
+def test_a_catalog_is_written_in_the_dlls_format_and_found_like_the_dll_finds_it():
+    pairs = [("ペイペイ", "Peipei"), ("{0}秒", "{0} sec"), ("行商ラビン\n次の行", "Rabin\nNext")]
+    data = english_dll.catalog_bytes(pairs)
+    assert data[:8] == b"AZEN0001" and struct.unpack_from("<I", data, 8)[0] == 3
+    keys = [struct.unpack_from("<Q", data, 12 + 24 * i)[0] for i in range(3)]
+    assert keys == sorted(keys)  # the DLL searches them in halves
+    for i in range(3):  # every text inside the catalog, as english-jp.zig's check wants
+        _, s_at, s_len, e_at, e_len = struct.unpack_from("<QIIII", data, 12 + 24 * i)
+        assert s_at + s_len <= len(data) and e_at + e_len <= len(data) and s_len % 2 == 0
+    for jp, en in pairs:
+        assert english_dll.catalog_lookup(data, jp) == en
+    assert english_dll.catalog_lookup(data, "知らない") is None
+    assert english_dll.catalog_bytes([]) == b"AZEN0001" + bytes(4)
 
 
-def test_changed_releases_and_other_keys_are_refused():
-    envelope = json.loads(SIGNED)
-    changed = {**PAYLOAD, "release_version": 99}
-    forged = {**envelope, "payload": base64.b64encode(json.dumps(changed).encode()).decode()}
-    with pytest.raises(ReleaseError, match="changed"):
-        english_dll.read_release(json.dumps(forged), allow_expired=True, now=_now())
-    other_key = {**envelope, "key_id": "0" * 64}
-    with pytest.raises(ReleaseError, match="untrusted"):
-        english_dll.read_release(json.dumps(other_key), allow_expired=True, now=_now())
-    short = {**envelope, "signature": base64.b64encode(b"x" * 256).decode()}
-    with pytest.raises(ReleaseError, match="signature is invalid"):
-        english_dll.read_release(json.dumps(short), allow_expired=True, now=_now())
-    trust = {**english_dll.load_trust(), "modulus": base64.b64encode(b"\x01" * 512).decode()}
-    with pytest.raises(ReleaseError, match="key is invalid"):
-        english_dll.read_release(SIGNED, trust, allow_expired=True, now=_now())
-    for broken in ("", "[]", "{", json.dumps({**envelope, "payload": "not base64!"})):
-        with pytest.raises(ReleaseError):
-            english_dll.read_release(broken, allow_expired=True, now=_now())
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"application": "other"},
-        {"protocol": 3},
-        {"release_version": 0},
-        {"release_version": True},
-        {"published_utc": PAYLOAD["published_utc"] + 10**7},  # from the future
-        {"expires_utc": PAYLOAD["published_utc"] + 91 * 86400},  # longer than 90 days
-        {"expires_utc": PAYLOAD["published_utc"]},
-        {"created_utc": PAYLOAD["published_utc"] + 301},
-        {"size": 0},
-        {"size": 64 * 1024 * 1024 + 1},
-        {"size": "20213068"},
-        {"revision": "5bad1f9"},
-        {"sha256": PAYLOAD["sha256"].upper()},
-        {"dll_sha256": None},
-        {"download_url": "https://example.com/azur-en-patch-standalone.zip"},
-        {"download_url": PAYLOAD["download_url"].replace("https", "http")},
-    ],
-)
-def test_release_field_rules(change):
-    english_dll.validate_fields(PAYLOAD, 1, False, now=_now())  # the original passes
-    with pytest.raises(ReleaseError):
-        english_dll.validate_fields({**PAYLOAD, **change}, 1, False, now=_now())
-
-
-def test_minimum_release_of_the_trust_is_kept():
-    with pytest.raises(ReleaseError, match="minimum"):
-        english_dll.validate_fields(PAYLOAD, 24, False, now=_now())
-
-
-# ------------------------------------------------------------------ packages
-def _package(folder: Path, dll: bytes = b"patch", loader: bytes = b"loader", created=None):
-    """A package like theirs (package.json listing the files) and a release naming it."""
-    files = {english_dll.DLL: dll, english_dll.LOADER: loader, "LICENSE": b"AGPL"}
-    listing = {
-        "application": "azur-en-patch-standalone-v1",
-        "created_utc": PAYLOAD["created_utc"] if created is None else created,
-        "files": [{"path": p, "sha256": hashlib.sha256(d).hexdigest()} for p, d in files.items()],
-    }
+def _program(folder: Path, client="JP 1.0.2 (revision 3273853)") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    package = folder / "package.zip"
-    with zipfile.ZipFile(package, "w") as archive:
-        for name, data in files.items():
-            archive.writestr(name, data)
-        archive.writestr("package.json", json.dumps(listing))
-    data = package.read_bytes()
+    (folder / english_dll.DLL).write_bytes(b"MZ our dll")
+    loader = folder / english_dll.LOADER
+    loader.write_bytes(b"MZ loader")
     info = {
-        **PAYLOAD,
-        "size": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "dll_sha256": hashlib.sha256(dll).hexdigest(),
+        "version": "1.0.0",
+        "client": client,
+        "dll_sha256": english_dll._sha256(folder / english_dll.DLL),
+        "loader_sha256": english_dll.LOADER_SHA256,
     }
-    return Release("", info, package), hashlib.sha256(loader).hexdigest()
+    (folder / english_dll.INFO).write_text(json.dumps(info), encoding="utf-8")
+    return folder
 
 
-def test_prepare_unpacks_only_the_checked_files_and_reuses_them(tmp_path):
-    release, loader_sha = _package(tmp_path / "pkg")
-    workspace = tmp_path / "ws"
-    folder = english_dll.prepare(release, workspace, loader_sha)
-    assert folder == workspace / release.info["sha256"][:16]
-    unpacked = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
-    assert unpacked == ["azur-en-patch.dll", "package.json", "vendor/3dmloader/3dmloader.dll"]
-    stamp = (folder / english_dll.DLL).stat().st_mtime_ns
-    assert english_dll.prepare(release, workspace, loader_sha) == folder
-    assert (folder / english_dll.DLL).stat().st_mtime_ns == stamp  # used as it was
-    (folder / english_dll.DLL).write_bytes(b"changed")  # a changed copy is unpacked again
-    assert english_dll.prepare(release, workspace, loader_sha) == folder
-    assert (folder / english_dll.DLL).read_bytes() == b"patch"
-    assert not list(workspace.glob(".unpack-*"))
+@pytest.fixture
+def shipped(tmp_path, monkeypatch):
+    """A launcher's english-dll folder (the loader's hash pinned to the test file's)."""
+    program = _program(tmp_path / "english-dll")
+    monkeypatch.setattr(
+        english_dll, "LOADER_SHA256", english_dll._sha256(program / "3dmloader.dll")
+    )
+    info = json.loads((program / english_dll.INFO).read_text(encoding="utf-8"))
+    info["loader_sha256"] = english_dll.LOADER_SHA256
+    (program / english_dll.INFO).write_text(json.dumps(info), encoding="utf-8")
+    return program
 
 
-def test_prepare_refuses_packages_that_differ_from_the_release(tmp_path):
-    release, loader_sha = _package(tmp_path / "a")
-    with pytest.raises(ReleaseError, match="loader"):
-        english_dll.prepare(release, tmp_path / "ws", "0" * 64)
-    other_dll = Release("", {**release.info, "dll_sha256": "1" * 64}, release.package)
-    with pytest.raises(ReleaseError, match="DLL differs"):
-        english_dll.prepare(other_dll, tmp_path / "ws", loader_sha)
-    other_zip = Release("", {**release.info, "sha256": "2" * 64}, release.package)
-    with pytest.raises(ReleaseError, match="checksum"):
-        english_dll.prepare(other_zip, tmp_path / "ws", loader_sha)
-    old, loader_sha = _package(tmp_path / "b", created=1)
-    with pytest.raises(ReleaseError, match="not the one"):
-        english_dll.prepare(old, tmp_path / "ws", loader_sha)
-    assert not (tmp_path / "ws").exists() or not any((tmp_path / "ws").iterdir())
+def test_the_shipped_dll_and_loader_are_checked(shipped):
+    assert english_dll.shipped(shipped)["client"].startswith("JP 1.0.2")
+    status = english_dll.status(shipped)
+    assert status["available"] and status["release"] == "1.0.0"
+    assert "kowa-lski" in status["credits"]
+    (shipped / english_dll.DLL).write_bytes(b"MZ changed")
+    with pytest.raises(ReleaseError, match="differ"):
+        english_dll.shipped(shipped)
+    assert english_dll.status(shipped)["available"] is False
+    with pytest.raises(ReleaseError, match="missing"):
+        english_dll.shipped(shipped.parent / "nowhere")
 
 
-@pytest.mark.skipif(not CACHED_PACKAGE.is_file(), reason="release 23 not downloaded (build cache)")
-def test_release_23_package_unpacks(tmp_path):
-    release = Release(SIGNED, PAYLOAD, CACHED_PACKAGE)
-    folder = english_dll.prepare(release, tmp_path)
-    assert english_dll._sha256(folder / english_dll.LOADER) == english_dll.LOADER_SHA256
+def _translation(tmp_path: Path) -> tuple[Path, Path]:
+    program, workspace = tmp_path / "translation", tmp_path / "workspace" / "translation"
+    entries = [
+        Entry("確定", "OK", where=["game", "menu"]),
+        Entry("ログイン", "Log in", "official", "game", ["sdk"]),
+        Entry("剧情", "", "skip"),
+        Entry("同じ", "同じ"),
+    ]
+    translation_db.write(program, entries, "2026.12.06.1", "3330236")
+    workspace.mkdir(parents=True)
+    return program, workspace
 
 
-def _shipped(program: Path, size: int = PAYLOAD["size"]) -> None:
-    program.mkdir(parents=True)
-    (program / english_dll.SIGNED_NAME).write_text(SIGNED, encoding="utf-8")
-    with (program / english_dll.PACKAGE_NAME).open("wb") as handle:
-        handle.truncate(size)
+def test_a_start_gets_the_dll_and_the_translation_as_the_dll_reads_it(tmp_path, shipped):
+    program, workspace = _translation(tmp_path)
+    live = [Entry("新しいイベント", "New event", "machine", "claude-opus-5-5", ["game"])]
+    (workspace / english_dll.LIVE_LINES).write_bytes(translation_db.dump(live))
+    run_root = tmp_path / "workspace" / "english-dll"
+    run = english_dll.run_folder(run_root)
+    run.mkdir(parents=True)
+    (run / english_dll.MISSING).write_bytes("前回".encode("utf-16-le") + b"\x00\x00")
+    folder = english_dll.prepare(shipped, run_root, (program, workspace), log=lambda _: None)
+    assert folder == run and (run / english_dll.DLL).read_bytes() == b"MZ our dll"
+    main = (run / english_dll.MAIN_CATALOG).read_bytes()
+    native = (run / english_dll.NATIVE_CATALOG).read_bytes()
+    assert english_dll.catalog_lookup(main, "確定") == "OK"
+    assert english_dll.catalog_lookup(main, "ログイン") == "Log in"
+    assert english_dll.catalog_lookup(main, "剧情") is None  # skipped lines stay as they are
+    assert english_dll.catalog_lookup(main, "同じ") is None
+    assert english_dll.catalog_lookup(native, "ログイン") == "Log in"
+    assert english_dll.catalog_lookup(native, "確定") is None
+    live_data = (run / english_dll.LIVE_CATALOG).read_bytes()
+    assert english_dll.catalog_lookup(live_data, "新しいイベント") == "New event"
+    assert not (run / english_dll.MISSING).exists()  # each session lists its own
+    english_dll.check_run(run, shipped)
+    # the same translation again: the catalogs are not written again
+    written = (run / english_dll.MAIN_CATALOG).stat().st_mtime_ns
+    os.utime(run / english_dll.MAIN_CATALOG, ns=(written - 10**9, written - 10**9))
+    english_dll.prepare(shipped, run_root, (program, workspace), log=lambda _: None)
+    assert (run / english_dll.MAIN_CATALOG).stat().st_mtime_ns == written - 10**9
+    (run / english_dll.DLL).write_bytes(b"MZ tampered")
+    with pytest.raises(ReleaseError):
+        english_dll.check_run(run, shipped)
 
 
-def test_local_releases_lists_complete_releases_only(tmp_path):
-    _shipped(tmp_path / "program")
-    found = english_dll.local_releases(tmp_path / "program", tmp_path / "ws")
-    assert [r.version for r in found] == [23]
-    assert english_dll.status(tmp_path / "program", tmp_path / "ws")["release"] == 23
-    _shipped(tmp_path / "cut", size=PAYLOAD["size"] - 1)
-    assert english_dll.local_releases(tmp_path / "cut", tmp_path / "ws") == []
-    assert english_dll.status(tmp_path / "cut", tmp_path / "ws")["available"] is False
-    with pytest.raises(ReleaseError, match="not on this PC"):
-        english_dll.current(tmp_path / "cut", tmp_path / "ws")
+def test_a_start_without_a_translation_is_refused(tmp_path, shipped):
+    with pytest.raises(ReleaseError, match="No translation"):
+        english_dll.prepare(shipped, tmp_path / "w", (tmp_path / "a", tmp_path / "b"), log=print)
 
 
-# ------------------------------------------------------------------ updates
-def test_update_keeps_the_newest_release_and_never_goes_back(tmp_path):
-    _shipped(tmp_path / "program")
+def test_the_azur_en_patch_downloads_of_older_launchers_are_removed(tmp_path):
+    workspace = tmp_path / "english-dll"
+    assert english_dll.retire_azur_en_patch(workspace) == 0  # no folder yet
+    (workspace / "downloads").mkdir(parents=True)
+    (workspace / "downloads" / "release.zip").write_bytes(b"PK")
+    (workspace / "highest-signed-release.json").write_text("{}")
+    (workspace / "ec08251fd8180bef" / "vendor").mkdir(parents=True)
+    (workspace / "ec08251fd8180bef" / "azur-en-patch.dll").write_bytes(b"MZ")
+    (workspace / "0123456789abcdef").mkdir()  # not an unpacked release: kept
+    (workspace / english_dll.RUN).mkdir()
+    (workspace / english_dll.RUN / english_dll.DLL).write_bytes(b"MZ")
+    assert english_dll.retire_azur_en_patch(workspace) == 3
+    assert sorted(p.name for p in workspace.iterdir()) == ["0123456789abcdef", english_dll.RUN]
+    assert english_dll.retire_azur_en_patch(workspace) == 0
+
+
+# --------------------------------------------------------------------------- live
+def test_the_dlls_missing_list_is_read_text_by_text(tmp_path):
+    path = tmp_path / english_dll.MISSING
+    first = "行商ラビン\n次の行".encode("utf-16-le") + b"\x00\x00"
+    second = "\U0001f600ふふ".encode("utf-16-le") + b"\x00\x00"
+    path.write_bytes(
+        first + second + "途中".encode("utf-16-le")
+    )  # the last one still being written
+    texts, offset = english_dll.read_missing(path)
+    assert texts == ["行商ラビン\n次の行", "\U0001f600ふふ"] and offset == len(first + second)
+    assert english_dll.read_missing(path, offset) == ([], offset)
+    with path.open("ab") as handle:
+        handle.write(b"\x00\x00")
+    assert english_dll.read_missing(path, offset)[0] == ["途中"]
+    assert english_dll.read_missing(tmp_path / "none") == ([], 0)
+
+
+def test_live_translation_follows_the_game_and_feeds_the_dll(tmp_path, monkeypatch):
+    program, workspace = _translation(tmp_path)
+    (workspace / "translator.json").write_text(
+        json.dumps({"provider": "deepl", "keys": {}}), encoding="utf-8"
+    )
+    from ap_modding import translators
+
+    monkeypatch.setattr(translators, "_key", lambda data: "abc:fx")
+    run = tmp_path / "run"
+    run.mkdir()
+    missing = run / english_dll.MISSING
+    texts = ["新しいイベント", "確定", "{0}個", "开发"]  # 確定 is in the database already
+    missing.write_bytes(b"".join(t.encode("utf-16-le") + b"\x00\x00" for t in texts))
     asked = []
 
-    def fetch(url, limit):
-        asked.append(url)
-        assert url == english_dll.CHANNEL
-        return SIGNED.encode()
+    def translate(settings, key, group, book, names=None):
+        asked.append([line["jp"] for line in group])
+        out = {}
+        for n, line in enumerate(group, 1):
+            if line["jp"] == "新しいイベント":
+                out[n] = {"n": n, "en": "New event", "skip": False}
+            elif line["jp"] == "{0}個":
+                out[n] = {"n": n, "en": "pieces", "skip": False}  # lost its {0}
+            else:
+                out[n] = {"n": n, "en": "", "skip": True}
+        return out, 0.0
 
-    result = english_dll.update(
-        tmp_path / "program", tmp_path / "ws", log=lambda _: None, fetch=fetch, now=_now()
+    alive = iter([True, False])
+    result = english_dll.live_session(
+        tmp_path / "AzurPromiliaJP.exe",
+        run,
+        workspace,
+        program,
+        log=lambda _: None,
+        running=lambda: next(alive, False),
+        translate=translate,
+        sleep=lambda _: None,
     )
-    assert result == {"release": 23, "updated": False} and asked == [english_dll.CHANNEL]
-    assert (tmp_path / "ws" / english_dll.HIGHEST).is_file()
-
-    older = {**PAYLOAD, "release_version": 22}
-    english_dll._check_rollback(PAYLOAD, tmp_path / "ws", english_dll.load_trust())
-    with pytest.raises(ReleaseError, match="older or conflicting"):
-        english_dll._check_rollback(older, tmp_path / "ws", english_dll.load_trust())
-    with pytest.raises(ReleaseError, match="older or conflicting"):
-        english_dll._check_rollback(
-            {**PAYLOAD, "revision": "0" * 40}, tmp_path / "ws", english_dll.load_trust()
-        )
-    (tmp_path / "ws" / english_dll.HIGHEST).write_text("{}", encoding="utf-8")
-    with pytest.raises(ReleaseError, match="damaged"):
-        english_dll._check_rollback(PAYLOAD, tmp_path / "ws", english_dll.load_trust())
+    assert asked == [["新しいイベント", "{0}個", "开发"]]
+    assert result == {"translated": 1, "failed": 1, "usd": 0.0}
+    lines = translation_db.parse((workspace / english_dll.LIVE_LINES).read_bytes())
+    assert lines["新しいイベント"].en == "New event" and lines["开发"].status == "skip"
+    live = (run / english_dll.LIVE_CATALOG).read_bytes()
+    assert english_dll.catalog_lookup(live, "新しいイベント") == "New event"
 
 
-def test_update_refuses_an_expired_channel_and_a_bad_download(tmp_path):
-    def channel_only(url, limit):
-        if url == english_dll.CHANNEL:
-            return SIGNED.encode()
-        return b"not the package"
-
-    with pytest.raises(ReleaseError, match="expired"):
-        english_dll.update(
-            tmp_path / "none", tmp_path / "ws", log=lambda _: None, fetch=channel_only,
-            now=PAYLOAD["expires_utc"] + 1,
-        )  # fmt: skip
-    with pytest.raises(ReleaseError, match="checksum"):
-        english_dll.update(
-            tmp_path / "none", tmp_path / "ws", log=lambda _: None, fetch=channel_only, now=_now()
-        )
-    assert not list((tmp_path / "ws").glob("downloads/*.json"))  # nothing listed
+def test_live_translation_needs_a_translator(tmp_path):
+    program, workspace = _translation(tmp_path)
+    result = english_dll.live_session(Path("x.exe"), tmp_path, workspace, program, log=print)
+    assert result["translated"] == 0 and "No translator" in result["message"]
 
 
-def test_downloads_must_stay_on_https():
-    with pytest.raises(ReleaseError, match="HTTPS"):
-        english_dll.download("http://gitlab.com/x", 10)
-
-
-# ------------------------------------------------------------------ loading
-def _status(folder: Path, pid: int, state: str, code: str = "") -> None:
-    report = {"application": "azur-en-patch-status-v1", "pid": pid, "state": state, "code": code}
-    (folder / f"azur-en-patch-status-{pid}.json").write_text(json.dumps(report), "utf-8")
-
-
-def test_wait_status_follows_the_patch_report(tmp_path):
+# --------------------------------------------------------------------------- the game
+def test_wait_status_follows_the_dlls_report(tmp_path):
     _status(tmp_path, 7, "waiting")
     steps = iter([lambda: _status(tmp_path, 7, "ready")])
 
@@ -241,11 +228,13 @@ def test_wait_status_follows_the_patch_report(tmp_path):
     failed = english_dll.describe(english_dll.wait_status(tmp_path, 8, 5, alive=lambda p: True))
     assert failed["ok"] is False and "not supported" in failed["message"]
     _status(tmp_path, 9, "ready")
-    (tmp_path / "azur-en-patch-status-9.json").write_text('{"pid": 9, "state": "ready"}', "utf-8")
+    (tmp_path / "ap-english-status-9.json").write_text('{"pid": 9, "state": "ready"}', "utf-8")
     gone = english_dll.wait_status(tmp_path, 9, 5, alive=lambda pid: False, sleep=lambda _: None)
-    assert gone["code"] == "GameExited"  # a report without the patch's application is ignored
+    assert gone["code"] == "GameExited"  # a report without the DLL's application is ignored
     late = english_dll.wait_status(tmp_path, 10, 0, alive=lambda pid: True)
     assert late["code"] == "HookStatusTimeout"
+    missing = english_dll.describe({"state": "error", "code": "TranslationMissing"})
+    assert "no translation" in missing["message"]
 
 
 def test_attach_loads_into_the_started_game_and_reports(tmp_path, monkeypatch):
@@ -254,14 +243,14 @@ def test_attach_loads_into_the_started_game_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(english_dll, "game_processes", lambda exe: [42])
 
     def inject(loader, dll, pid, timeout=15):
-        assert not list(tmp_path.glob("azur-en-patch-status-*.json"))
-        loaded.append((loader.relative_to(tmp_path).as_posix(), dll.name, pid))
+        assert not list(tmp_path.glob("ap-english-status-*.json"))
+        loaded.append((loader.name, dll.name, pid))
         _status(tmp_path, pid, "ready")
 
     monkeypatch.setattr(english_dll, "inject", inject)
     result = english_dll.attach(tmp_path / "AzurPromiliaJP.exe", tmp_path, log=lambda _: None)
     assert result["ok"] is True
-    assert loaded == [("vendor/3dmloader/3dmloader.dll", "azur-en-patch.dll", 42)]
+    assert loaded == [("3dmloader.dll", "ap-english.dll", 42)]
 
     def refused(loader, dll, pid, timeout=15):
         raise ReleaseError("Cannot open the game process (loader code 100).")
@@ -270,7 +259,7 @@ def test_attach_loads_into_the_started_game_and_reports(tmp_path, monkeypatch):
     result = english_dll.attach(tmp_path / "AzurPromiliaJP.exe", tmp_path, log=lambda _: None)
     assert result == {
         "ok": False,
-        "message": "English patch not loaded: Cannot open the game process (loader code 100).",
+        "message": "In-game English not loaded: Cannot open the game process (loader code 100).",
     }
     monkeypatch.setattr(english_dll, "game_processes", lambda exe: [])
     result = english_dll.attach(tmp_path / "x.exe", tmp_path, log=lambda _: None, start_timeout=0)
@@ -288,13 +277,11 @@ def test_a_failure_while_loading_never_fails_the_start(monkeypatch):
     class Install:
         root = Path("game")
 
-    release = Release(SIGNED, PAYLOAD, Path("x.zip"))
-    result = launcher_api._load_english_dll(Install(), release, Path("f"), log=lambda _: None)
-    assert result["ok"] is False and result["release"] == 23 and "bug" in result["message"]
+    result = launcher_api._load_english_dll(Install(), Path("f"), log=lambda _: None)
+    assert result["ok"] is False and "bug" in result["message"]
 
 
 def test_a_running_game_is_seen_in_the_process_list_only(monkeypatch):
-    import os
     import subprocess
     import sys
 
@@ -335,7 +322,6 @@ def test_attach_follows_the_game_into_its_new_process(tmp_path, monkeypatch):
     assert result["ok"] is True and loaded == [100, 200]
     assert any("new process (200)" in line for line in lines)
 
-    # it closed for good: said so, after a short wait for a new process
     running["pids"], loaded[:] = [100], []
     monkeypatch.setattr(english_dll, "wait_status", lambda folder, pid, timeout: _gone(running))
     result = english_dll.attach(
@@ -357,7 +343,7 @@ def test_run_elevated_waits_and_passes_on_the_progress(tmp_path):
         "import sys, time\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as f:\n"
         "    f.write('Starting the game ...\\n'); f.flush(); time.sleep(0.5)\n"
-        "    f.write('English patch active\\n')\n"
+        "    f.write('In-game English active\\n')\n"
         "sys.exit(3)\n"
     )
     pythonw = Path(sys.executable).with_name("pythonw.exe")
@@ -367,4 +353,4 @@ def test_run_elevated_waits_and_passes_on_the_progress(tmp_path):
         program, ["-c", script, str(progress)], progress, lines.append, timeout=30, verb="open"
     )
     assert code == 3
-    assert lines == ["Starting the game ...", "English patch active"]
+    assert lines == ["Starting the game ...", "In-game English active"]

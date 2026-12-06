@@ -76,7 +76,7 @@ where the body has none), with its own settings and Impact reach.
 bl_info = {
     "name": "AP Mod Tools",
     "author": "AP-Modding",
-    "version": (0, 9, 24),
+    "version": (1, 0, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AP Mod",
     "description": "Body sliders, jiggle zones, motion preview and mod export for Azur Promilia",
@@ -4650,6 +4650,35 @@ class AP_OT_reset(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def reset_group(scene, group):
+    """Every slider of one section (Chest, Butt, Belly, Body, Clothes) back to the original
+    body; the chest's Larger range too."""
+    for key, spec in SLIDERS.items():
+        if spec[4] == group:
+            setattr(scene, f"ap_{key}", spec[1])
+    if group == "Chest":
+        scene.ap_chest_large = False
+
+
+class AP_OT_reset_group(bpy.types.Operator):
+    bl_idname = "ap.reset_group"
+    bl_label = "Reset section"
+    bl_description = "Set this section's sliders back to the original body"
+
+    group: bpy.props.StringProperty()
+
+    @classmethod
+    def description(cls, context, properties):
+        return f"Set the {properties.group} sliders back to the original body"
+
+    def execute(self, context):
+        if self.group not in GROUPS:
+            return {"CANCELLED"}
+        reset_group(context.scene, self.group)
+        recompute()
+        return {"FINISHED"}
+
+
 class AP_OT_jiggle_toggle(bpy.types.Operator):
     bl_idname = "ap.jiggle_toggle"
     bl_label = "Toggle jiggle zone"
@@ -4818,7 +4847,9 @@ class AP_PT_panel(bpy.types.Panel):
         row.operator("ap.preset_save", text="Save", icon="FILE_TICK")
         for group in GROUPS:
             box = layout.box()
-            box.label(text=group, icon="MOD_SMOOTH")
+            header = box.row()
+            header.label(text=group, icon="MOD_SMOOTH")
+            header.operator("ap.reset_group", text="", icon="LOOP_BACK", emboss=False).group = group
             if group == "Chest" and not capabilities["chest_shape"]:
                 box.label(text="Chest shaping is unavailable for this outfit", icon="INFO")
                 continue
@@ -4923,6 +4954,7 @@ CLASSES = (
     AP_OT_preset_apply,
     AP_OT_setup,
     AP_OT_reset,
+    AP_OT_reset_group,
     AP_OT_jiggle_toggle,
     AP_OT_piece_toggle,
     AP_OT_physics_default,

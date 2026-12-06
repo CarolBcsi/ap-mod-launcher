@@ -1,0 +1,32 @@
+AP Mod Launcher in-game English (ap-english.dll)
+
+This is a modified version of the Azur EN Patch published by kowa-lski at
+https://gitlab.com/kowa-lski/azur-en-patch, licensed under the GNU Affero General Public
+License version 3 (LICENSE). The original's licence file states:
+
+     Evergreen
+     Copyright (C) 2026  island
+
+The modifications are Copyright (C) 2026 ph1st (AP Mod Launcher,
+https://github.com/ph1-st/ap-mod-launcher), under the same licence. Made in December 2026
+from the release of 2 December 2026 (for the JP client 1.0.2, revision 3273853):
+
+- The English is read when the DLL starts from files the launcher writes from its own
+  translation database (src/catalog_files.zig, src/english-jp.zig). The translations built
+  into the original DLL, and the older CB2 client's catalog, are removed.
+- Lines translated while the game runs are read again while it runs (a live catalog), and
+  text the DLL finds no English for is listed beside it for the launcher to translate.
+- The DLL and its log, status, option and diagnostic files are named ap-english*, and are
+  written beside the DLL instead of in the game folder.
+- Tests for the catalog format and the live catalog.
+
+Third-party parts:
+- MinHook (vendor/minhook): BSD 2-Clause licence, vendor/minhook/LICENSE.txt.
+- The fonts embedded for English text (assets/fonts): SIL Open Font License 1.1, the
+  *-OFL.txt file beside each font.
+- 3dmloader.dll from XXMI-Libs-Package v1.3.3 by SpectrumQT (vendor/3dmloader), which loads
+  the DLL into the game: GNU GPLv3; provenance and source in vendor/3dmloader.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE for details.

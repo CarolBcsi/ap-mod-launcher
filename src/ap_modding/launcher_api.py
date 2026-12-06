@@ -11,15 +11,20 @@ line (or `FAIL <message>` and exit code 1), so any front end can drive it:
   python -m ap_modding.launcher_api art        # backgrounds from the game's character art
   python -m ap_modding.launcher_api characters # characters that can be edited
   python -m ap_modding.launcher_api edit --id 108001 --skin 04_cloth_014 [--file X.blend]
-  python -m ap_modding.launcher_api english-update   # newest Azur EN Patch release
-  python -m ap_modding.launcher_api english-start    # (as administrator) game + patch
+  python -m ap_modding.launcher_api english-start    # (as administrator) game + in-game English
+  python -m ap_modding.launcher_api live-translate   # while the game runs (english_dll.py)
   python -m ap_modding.launcher_api update-check     # is a newer launcher out?
   python -m ap_modding.launcher_api update-prepare   # download and check it (selfupdate.py)
+  python -m ap_modding.launcher_api translation-update  # newer translation on GitHub?
+  python -m ap_modding.launcher_api translation-scan    # game lines the translation misses
+  python -m ap_modding.launcher_api translator-save --provider claude [--model M] [--url U]
+                                                      # (the key on stdin; translators.py)
+  python -m ap_modding.launcher_api translation-estimate / translation-translate
 
-Edits and the launcher's own English translation are patched into the game files (with
-backup) before the game starts, and the game is started normally. The other English choice,
-the Azur EN Patch by kowa-lski (--english-dll, english_dll.py), is the one thing loaded into
-the game: its DLL, right after the game starts from here.
+Edits and the launcher's English translation are patched into the game files (with backup)
+before the game starts, and the game is started normally. The other English choice, the
+in-game English (--english-dll, english_dll.py), is the one thing loaded into the game: our
+DLL with the same translation, right after the game starts.
 """
 
 from __future__ import annotations
@@ -109,7 +114,14 @@ def library_outfits(root: Path = Path("workspace/characters")) -> dict[str, tupl
 
 
 def state(install) -> dict:
-    from ap_modding import english, english_dll, installer, selection
+    from ap_modding import (
+        english,
+        english_dll,
+        installer,
+        selection,
+        translation_db,
+        translators,
+    )
     from ap_modding.version import VERSION
 
     outfits = library_outfits()
@@ -133,6 +145,8 @@ def state(install) -> dict:
         "english_source": translation.source,
         "english_note": translation.reason,
         "credits": english.credits(translation.path) if translation.path else "",
+        "translation": translation_db.status(),
+        "translator": translators.public(),
         "english_dll": english_dll.status(),
         "running": installer.game_running(),
         "backgrounds": str((REPO / ART_DIR).resolve()),
@@ -294,8 +308,9 @@ def check_game(folder: str) -> dict:
 
 def _staged_selection(staging: Path, sources: list[Path]) -> dict | None:
     """The selection a still usable earlier build in `staging` was made for. `sources`:
-    the folders it was built from (edits, the translation); a file there that is newer
-    than the build means build anew (dot files are caches and do not count)."""
+    the folders it was built from (edits); a file there that is newer than the build means
+    build anew (dot files are caches and do not count). The translation is in the
+    selection by its version."""
     plan_file = staging / "plan.json"
     if not plan_file.exists():
         return None
@@ -314,27 +329,28 @@ def _staged_selection(staging: Path, sources: list[Path]) -> dict | None:
 
 def apply(install, want: dict, launch_after: bool, log=print) -> dict:
     """Install exactly the wanted selection (mods, English, removals), built from the
-    original files; nothing selected restores the originals. want["english_dll"]: the Azur
-    EN Patch instead of the file translation, loaded into the game once it started."""
-    from ap_modding import installer, selection
+    original files; nothing selected restores the originals. want["english_dll"]: the
+    in-game English (our DLL) instead of the file translation, loaded into the game once it
+    started."""
+    from ap_modding import english_dll, installer, selection
 
     if installer.game_running():
         raise RuntimeError("Close the game first.")
-    patch = None  # (release, folder) of the Azur EN Patch to load
+    if english_dll.retire_azur_en_patch():
+        log("Removed the old Azur EN Patch downloads: the launcher has its own in-game English.")
+    patch = None  # the folder the in-game English is loaded from
     loaded = None  # what became of it, for the window
     if want.get("english_dll"):
-        from ap_modding import english_dll
-
         want = {**want, "english": False}
         try:
-            patch = english_dll.current()
+            patch = english_dll.prepare(log=log)  # here, not in the administrator step
         except english_dll.ReleaseError as exc:
-            loaded = {"ok": False, "message": f"English (Azur EN Patch) skipped: {exc}"}
+            loaded = {"ok": False, "message": f"In-game English skipped: {exc}"}
             log(loaded["message"])
     if not catalog_ready(install):  # the game was updated since the last start
         log("The game was updated: catching up first ...")
         setup(install, log)
-    from ap_modding import english
+    from ap_modding import english, translation_db
 
     translation = english.resolve(install)
     if want.get("english") and not translation.enabled:
@@ -345,6 +361,8 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
         "english": bool(want.get("english")),
         "remove": [k for k in ("skirt", "tail", "fade") if k in want.get("remove", [])],
         "builder": selection.BUILDER,  # builds of older tool versions are made again
+        # a new translation version (or new local lines) means building again
+        "translation": translation_db.fingerprint() if want.get("english") else "",
     }
     info = installer.status(install)
     current = info.get("selection") if info is not None else None
@@ -368,8 +386,7 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                     "Open it with the pencil next to it and press Save, or switch it off."
                 )
         plan = None
-        sources = mod_dirs + ([translation.path] if want["english"] else [])
-        if _staged_selection(selection.DEFAULT_STAGING, sources) == want:
+        if _staged_selection(selection.DEFAULT_STAGING, mod_dirs) == want:
             try:  # built before for exactly this choice and these game files
                 plan = installer.install_mod(install, selection.DEFAULT_STAGING, replace=True)
             except (RuntimeError, OSError) as exc:  # game updated since: build anew
@@ -379,7 +396,6 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                 install,
                 mod_dirs,
                 want["english"],
-                english_dir=translation.path,
                 log=log,
                 remove=tuple(want["remove"]),
             )
@@ -392,11 +408,11 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
         log("Nothing selected: the game files are original.")
     if launch_after:
         if patch is not None:
-            loaded = _start_with_english_dll(install, patch[0], log)
+            loaded = _start_with_english_dll(install, log)
         else:
             launch(install, log)
     elif patch is not None:
-        log("The Azur EN Patch is loaded when the game starts from the launcher.")
+        log("The in-game English is loaded when the game starts from the launcher.")
     result = state(install)
     if loaded is not None:
         result["english_dll_result"] = loaded
@@ -406,13 +422,13 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
 ELEVATED_FILES = REPO / "workspace" / "launcher"  # english-start.json / .log
 
 
-def _start_with_english_dll(install, release, log=print, run_elevated=None) -> dict:
-    """Start the game with the Azur EN Patch. The game wants administrator rights: started
-    without them it closes its first process and starts again as administrator, and a patch
-    loaded into that first process is gone. The official launcher and kowa-lski's own run as
-    administrator; so does this step (AP Mod Launcher.exe --english-start, one Windows
-    prompt), which starts the game and loads the patch (english_start). Problems become the
-    result's message; the game is started either way."""
+def _start_with_english_dll(install, log=print, run_elevated=None) -> dict:
+    """Start the game with the in-game English (prepared by english_dll.prepare). The game
+    wants administrator rights: started without them it closes its first process and starts
+    again as administrator, and a DLL loaded into that first process is gone. The official
+    launcher runs as administrator; so does this step (AP Mod Launcher.exe --english-start,
+    one Windows prompt), which starts the game and loads the DLL (english_start). Problems
+    become the result's message; the game is started either way."""
     from ap_modding import english_dll, installer
 
     run_elevated = run_elevated or english_dll.run_elevated
@@ -421,8 +437,8 @@ def _start_with_english_dll(install, release, log=print, run_elevated=None) -> d
     ELEVATED_FILES.mkdir(parents=True, exist_ok=True)
     for path in (result_file, progress):
         path.unlink(missing_ok=True)
-    log("Starting the game as administrator, as the official launcher does, to load the English")
-    log("patch: allow AP Mod Launcher in Windows' prompt ...")
+    log("Starting the game as administrator, as the official launcher does, to load the")
+    log("in-game English: allow AP Mod Launcher in Windows' prompt ...")
     arguments = ["--english-start", str(install.root), str(result_file), str(progress)]
     try:
         run_elevated(REPO / "AP Mod Launcher.exe", arguments, progress, log)
@@ -430,39 +446,39 @@ def _start_with_english_dll(install, release, log=print, run_elevated=None) -> d
     except english_dll.ElevationDeclined:
         loaded = {
             "ok": False,
-            "message": "English patch not loaded: Windows' administrator prompt was declined.",
+            "message": "In-game English not loaded: Windows' administrator prompt was declined.",
         }
     except (english_dll.ReleaseError, OSError, ValueError) as exc:
-        loaded = {"ok": False, "message": f"English patch not loaded: {exc}"}
+        loaded = {"ok": False, "message": f"In-game English not loaded: {exc}"}
     if not loaded.get("started") and not installer.game_running():
         launch(install, log)  # the game starts all the same, in Japanese
     loaded = {"ok": bool(loaded.get("ok")), "message": str(loaded.get("message", ""))}
-    loaded["release"] = release.version
     log(loaded["message"])
     return loaded
 
 
 def english_start(install, log=print) -> dict:
-    """The administrator step of a start with the Azur EN Patch (see _start_with_english_dll):
-    start the game, which then has administrator rights from the beginning, and load the
-    patch into it. The release is chosen and checked here again."""
+    """The administrator step of a start with the in-game English (see
+    _start_with_english_dll): start the game, which then has administrator rights from the
+    beginning, and load the DLL into it. The prepared DLL is checked here again."""
     from ap_modding import english_dll, installer
 
     if installer.game_running():
         return {"ok": False, "started": False, "message": "The game is already running."}
+    folder = english_dll.run_folder()
     try:
-        release, folder = english_dll.current()
+        english_dll.check_run(folder)
     except english_dll.ReleaseError as exc:
         launch(install, log)
-        return {"ok": False, "started": True, "message": f"English patch not loaded: {exc}"}
+        return {"ok": False, "started": True, "message": f"In-game English not loaded: {exc}"}
     launch(install, log)
-    return {**_load_english_dll(install, release, folder, log), "started": True}
+    return {**_load_english_dll(install, folder, log), "started": True}
 
 
-def _load_english_dll(install, release, folder: Path, log=print) -> dict:
-    """Load the Azur EN Patch into the game that was just started. The game runs either way
-    and its patched files must still go back when it closes, so nothing here may fail the
-    start: every problem becomes the result's message."""
+def _load_english_dll(install, folder: Path, log=print) -> dict:
+    """Load the in-game English into the game that was just started. The game runs either
+    way and its patched files must still go back when it closes, so nothing here may fail
+    the start: every problem becomes the result's message."""
     from ap_modding import english_dll
     from ap_modding.installer import GAME_EXE
 
@@ -472,10 +488,54 @@ def _load_english_dll(install, release, folder: Path, log=print) -> dict:
         import traceback
 
         log(traceback.format_exc(limit=-6))
-        loaded = {"ok": False, "message": f"English patch not loaded: {exc}"}
-    loaded["release"] = release.version
+        loaded = {"ok": False, "message": f"In-game English not loaded: {exc}"}
     log(loaded["message"])
     return loaded
+
+
+def live_translate(install, log=print) -> dict:
+    """While the game started from here runs with the in-game English: translate the text it
+    found no English for (english_dll.live_session). Started by the window after the start."""
+    from ap_modding import english_dll
+    from ap_modding.installer import GAME_EXE
+
+    return english_dll.live_session(install.root / GAME_EXE, english_dll.run_folder(), log=log)
+
+
+def translation_scan(install, log=print) -> dict:
+    """Settings > Translation > Scan game text: the game's Japanese lines, how many the
+    translation has, and the missing ones in workspace/translation/missing.jsonl (Chinese
+    developer labels without English in labels.jsonl)."""
+    from ap_modding import textscan, translation_db, translators
+    from ap_modding.assets import AssetLoader
+    from ap_modding.selection import DEFAULT_CATALOG
+
+    if not catalog_ready(install):  # the menus are read through the game's current catalog
+        log("The game was updated: catching up first ...")
+        setup(install, log)
+    db = translation_db.load(log=log)
+    if db is None:
+        raise RuntimeError("No translation on this PC: press Check now first.")
+    log("Reading the game's text (about a minute) ...")
+    loader = AssetLoader(install, DEFAULT_CATALOG)
+    lines = textscan.scan(install, translation_db.WORKSPACE_DIR, loader, log=log)
+    counts, missing, labels = textscan.coverage(lines, db)
+    folder = translation_db.WORKSPACE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    translators.write_missing(lines, missing, db, folder / translators.MISSING_FILE)
+    textscan.write_lines(labels, folder / "labels.jsonl")
+    characters = sum(len(line.jp) for line in missing)
+    log(f"Missing: {len(missing):,} lines ({characters:,} characters)")
+    return {
+        "scan": {
+            "places": counts,
+            "missing": len(missing),
+            "missing_characters": characters,
+            "labels": len(labels),
+            "list": str((folder / "missing.jsonl").resolve()),
+        },
+        **translation_db.status(),
+    }
 
 
 def restore(install, log=print) -> dict:
@@ -739,10 +799,15 @@ def main(argv=None) -> int:
             "edit",
             "setup",
             "check-game",
-            "english-update",
+            "live-translate",
             "update-check",
             "update-prepare",
             "english-start",
+            "translation-update",
+            "translation-scan",
+            "translator-save",
+            "translation-estimate",
+            "translation-translate",
         ],
     )
     parser.add_argument("--mods", nargs="*", default=[])
@@ -754,6 +819,10 @@ def main(argv=None) -> int:
     parser.add_argument("--id", default="")
     parser.add_argument("--skin", default="")
     parser.add_argument("--file", default="")
+    parser.add_argument("--provider", default="")
+    parser.add_argument("--model", default="")
+    parser.add_argument("--url", default="")
+    parser.add_argument("--clear-key", action="store_true")
     args = parser.parse_args(argv)
 
     for stream in (sys.stdout, sys.stderr):
@@ -772,6 +841,28 @@ def main(argv=None) -> int:
 
         if args.command == "check-game":
             print("RESULT " + json.dumps(check_game(args.file)), flush=True)
+            return 0
+        if args.command in ("translator-save", "translation-estimate", "translation-translate"):
+            from ap_modding import translators  # no game needed
+
+            if args.command == "translator-save":  # the key comes on stdin, never as an argument
+                key = (
+                    "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.readline().strip()
+                )
+                result = translators.save_settings(
+                    args.provider, args.model, args.url, key, args.clear_key
+                )
+            elif args.command == "translation-estimate":
+                result = translators.estimate()
+            else:
+                result = translators.translate_missing(log=log)
+            print("RESULT " + json.dumps(result), flush=True)
+            return 0
+        if args.command == "translation-update":  # no game needed
+            from ap_modding import translation_db
+
+            checked = translation_db.update(log=log)
+            print("RESULT " + json.dumps({**checked, **translation_db.status()}), flush=True)
             return 0
         if args.command in ("update-check", "update-prepare"):  # no game needed
             from ap_modding import selfupdate
@@ -802,13 +893,12 @@ def main(argv=None) -> int:
             result = characters(install, log)
         elif args.command == "setup":
             result = setup(install, log)
+        elif args.command == "translation-scan":
+            result = translation_scan(install, log)
         elif args.command == "english-start":  # as administrator (_start_with_english_dll)
             result = english_start(install, log)
-        elif args.command == "english-update":
-            from ap_modding import english_dll
-
-            checked = english_dll.update(log=log)
-            result = {**state(install), "english_dll_update": checked}
+        elif args.command == "live-translate":
+            result = live_translate(install, log)
         elif args.command == "edit":
             result = edit(install, args.id, args.skin, args.file, log)
         else:

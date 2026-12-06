@@ -102,11 +102,12 @@ namespace ApModding.Launcher {
         public bool Warned, Chosen;          // Chosen: Edits/English/Remove below are the player's
         public string[] Edits = new string[0];
         public bool English = true;
-        public string EnglishSource = "files";   // "files": this launcher's translation; "dll": the Azur EN Patch
-        public bool PatchWarned;             // the Azur EN Patch's warning was answered with Yes
+        public string EnglishSource = "files";   // "files": in the game files; "dll": the in-game English DLL
         public string[] Remove = new string[0];
         public bool Overlay;                 // performance overlay over the game window
         public bool AutoUpdate = true;       // look for a new launcher version at start
+        public bool TranslationAutoUpdate = true;   // download a newer translation at start
+        public bool LiveTranslation;         // translate missing lines while playing (In-game)
     }
 
     // The last step of a launcher update (src/ap_modding/selfupdate.py downloads and checks it
@@ -305,9 +306,12 @@ namespace ApModding.Launcher {
             return "\"" + value.Replace("\\\"", "\\\\\"").Replace("\"", "\\\"") + "\"";
         }
 
-        public static Dictionary<string, object> RunNow(IList<string> args, Action<string> progress) {
+        // input: one line for the tool's standard input (a translator key: never an argument,
+        // so it is not in the command line or the log)
+        public static Dictionary<string, object> RunNow(IList<string> args, Action<string> progress, string input = null) {
             var info = new ProcessStartInfo(Python, "-X utf8 -m ap_modding.launcher_api " + String.Join(" ", args.Select(Quote))) {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+                RedirectStandardInput = input != null,
                 WorkingDirectory = Root, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
             string sources = Path.Combine(Root, "src");
@@ -316,6 +320,7 @@ namespace ApModding.Launcher {
             if (!String.IsNullOrEmpty(Game)) info.EnvironmentVariables["AP_GAME_ROOT"] = Game;
             Log("> " + String.Join(" ", args));
             using (var process = Process.Start(info)) {
+                if (input != null) { process.StandardInput.WriteLine(input); process.StandardInput.Close(); }
                 process.ErrorDataReceived += (s, e) => { if (e.Data != null && e.Data.Trim().Length > 0) Log("  ! " + e.Data); };
                 process.BeginErrorReadLine();
                 Dictionary<string, object> result = null; string failure = null; string line;
@@ -336,8 +341,8 @@ namespace ApModding.Launcher {
             }
         }
 
-        public static Task<Dictionary<string, object>> Run(IList<string> args, Action<string> progress) {
-            return Task.Run(() => RunNow(args, progress));
+        public static Task<Dictionary<string, object>> Run(IList<string> args, Action<string> progress, string input = null) {
+            return Task.Run(() => RunNow(args, progress, input));
         }
 
         public static bool GameRunning() {
@@ -392,10 +397,12 @@ namespace ApModding.Launcher {
         string[] backgrounds = new string[0];
         string shownBackground;
         bool ready, busy, running, syncing, tilesBuilt, englishAvailable, gameOk;
-        bool patchAvailable, patchChecked, checkingPatch;   // the Azur EN Patch (english_dll.py)
-        string englishNote = "", patchNote = "", patchFolder = "", patchMessage = "";
+        bool patchAvailable;   // the in-game English (english_dll.py)
+        string englishNote = "", patchNote = "", patchFolder = "";
         string englishStatus = "";   // what became of the Azur EN Patch at the last start
         string updateVersion;   // a newer launcher this copy can update itself to (selfupdate.py)
+        string translationVersion = "", translationCredits = "";   // translation_db.py
+        bool checkingTranslation;
         Dictionary<string, object> lastResult;   // the answer of the last Run
         bool watching, seen;      // started from here: put the originals back when the game closes
         bool closeNow;            // closing after the originals were put back
@@ -468,26 +475,30 @@ namespace ApModding.Launcher {
             }
             var englishFiles = Element<RadioButton>("EnglishFiles");
             englishFiles.Checked += (s, e) => UpdateState();
-            Element<RadioButton>("EnglishDll").Checked += async (s, e) => {
+            Element<RadioButton>("EnglishDll").Checked += (s, e) => {
                 if (syncing) return;
-                if (!settings.PatchWarned) {   // asked once; after a Yes the choice is the player's
-                    if (MessageBox.Show(Window, PatchWarning, "Azur EN Patch", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) {
-                        syncing = true; englishFiles.IsChecked = true; syncing = false;
-                        UpdateState();
-                        return;
-                    }
-                    settings.PatchWarned = true;
-                }
                 UpdateState();
-                await CheckPatch(false);
             };
-            Element<Button>("PatchUpdate").Click += async (s, e) => await CheckPatch(true);
+            var liveToggle = Toggle("LiveToggle");
+            liveToggle.IsChecked = settings.LiveTranslation;
+            liveToggle.Checked += (s, e) => { settings.LiveTranslation = true; Save(); };
+            liveToggle.Unchecked += (s, e) => { settings.LiveTranslation = false; Save(); };
             Element<Button>("UpdateButton").Click += async (s, e) => await UpdateLauncher();
             Element<Button>("CheckUpdates").Click += async (s, e) => await CheckLauncherUpdate(true);
             var autoUpdate = Toggle("AutoUpdateToggle");
             autoUpdate.IsChecked = settings.AutoUpdate;
             autoUpdate.Checked += (s, e) => { settings.AutoUpdate = true; Save(); };
             autoUpdate.Unchecked += (s, e) => { settings.AutoUpdate = false; Save(); };
+            Element<Button>("CheckTranslation").Click += async (s, e) => await CheckTranslation(true);
+            Element<Button>("ScanText").Click += async (s, e) => await ScanText();
+            Element<ComboBox>("TranslatorChoice").SelectionChanged += (s, e) => TranslatorFields();
+            Element<Button>("SaveTranslator").Click += async (s, e) => await SaveTranslator();
+            Element<Button>("TranslateMissing").Click += async (s, e) => await TranslateMissing();
+            Element<Button>("OpenScan").Click += (s, e) => OpenFolder(Path.Combine(Backend.Workspace, "translation"));
+            var translationAuto = Toggle("TranslationAutoToggle");
+            translationAuto.IsChecked = settings.TranslationAutoUpdate;
+            translationAuto.Checked += (s, e) => { settings.TranslationAutoUpdate = true; Save(); };
+            translationAuto.Unchecked += (s, e) => { settings.TranslationAutoUpdate = false; Save(); };
             Element<Button>("PatchFolder").Click += (s, e) => OpenFolder(patchFolder);
             Element<ComboBox>("CharacterChoice").SelectionChanged += (s, e) => {
                 var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
@@ -544,8 +555,8 @@ namespace ApModding.Launcher {
                 if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); return; }
                 var state = await Backend.Run(new List<string> { "state" }, null);
                 Fill(state, true);
-                if (Toggle("EnglishToggle").IsChecked == true && Element<RadioButton>("EnglishDll").IsChecked == true) { var check = CheckPatch(false); }   // in the background
                 if (settings.AutoUpdate) { var newer = CheckLauncherUpdate(false); }   // in the background
+                if (settings.TranslationAutoUpdate) { var words = CheckTranslation(false); }   // in the background
                 if (installed != null) {
                     if (Backend.GameRunning()) { watching = true; seen = true; startedAt = DateTime.Now; }
                     else {
@@ -608,7 +619,8 @@ namespace ApModding.Launcher {
             englishAvailable = Backend.Text(state, "english") == "True";
             englishNote = Backend.Text(state, "english_note");
             Element<RadioButton>("EnglishFiles").IsEnabled = englishAvailable;
-            Element<RadioButton>("EnglishFiles").ToolTip = Backend.Text(state, "credits");
+            FillTranslation(state.ContainsKey("translation") ? state["translation"] as Dictionary<string, object> : null, Backend.Text(state, "credits"));
+            if (first) FillTranslator(state.ContainsKey("translator") ? state["translator"] as Dictionary<string, object> : null);
             FillPatch(state);
             var current = Selection();
             if (first) {
@@ -620,8 +632,7 @@ namespace ApModding.Launcher {
                 ticked = new HashSet<string>(settings.Edits);
                 syncing = true;
                 Toggle("EnglishToggle").IsChecked = settings.English;
-                // the Azur EN Patch only once its warning was answered with Yes
-                Element<RadioButton>(settings.EnglishSource == "dll" && settings.PatchWarned ? "EnglishDll" : "EnglishFiles").IsChecked = true;
+                Element<RadioButton>(settings.EnglishSource == "dll" ? "EnglishDll" : "EnglishFiles").IsChecked = true;
                 Toggle("RemoveSkirts").IsChecked = settings.Remove.Contains("skirt");
                 Toggle("RemoveTails").IsChecked = settings.Remove.Contains("tail");
                 Toggle("Transparency").IsChecked = !settings.Remove.Contains("fade");
@@ -681,44 +692,178 @@ namespace ApModding.Launcher {
             }
         }
 
-        // The Azur EN Patch's part of a state: is a release on this PC, its credits and folder.
+        // The translation database (translation_db.py): its version in Settings and the tooltip
+        // of the "Game files" choice.
+        void FillTranslation(Dictionary<string, object> info, string credits) {
+            if (info == null) return;
+            if (credits != null) translationCredits = credits;
+            translationVersion = Backend.Text(info, "version");
+            int lines;
+            Int32.TryParse(Backend.Text(info, "entries"), NumberStyles.Integer, CultureInfo.InvariantCulture, out lines);
+            string from = Backend.Text(info, "source") == "downloaded" ? "downloaded from GitHub" : "shipped with this launcher";
+            Text("TranslationText", translationVersion == "" ? "No translation on this PC: press Check now."
+                : "Version " + translationVersion + ", " + lines.ToString("N0", CultureInfo.InvariantCulture) + " lines, " + from + ". It is one database in the launcher's GitHub repository; new versions follow game updates.");
+            Element<RadioButton>("EnglishFiles").ToolTip = "The launcher's translation" + (translationVersion != "" ? " (version " + translationVersion + ")" : "") + ", patched into the game files when you press Start and taken out when the game closes. Nothing is loaded into the game." + (translationCredits != "" ? "\n\n" + translationCredits : "");
+        }
+
+        // Asks GitHub for a newer translation and downloads it (translation_db.update): in the
+        // background at start (Settings: Translation), or from Settings > Check now.
+        async Task CheckTranslation(bool manual) {
+            if (preview || checkingTranslation) return;
+            checkingTranslation = true;
+            Element<Button>("CheckTranslation").IsEnabled = false;
+            if (manual) Text("TranslationStatus", "Looking for a new version…");
+            try {
+                var result = await Backend.Run(new List<string> { "translation-update" }, null);
+                FillTranslation(result, null);
+                if (manual || Backend.Text(result, "updated") == "True") Text("TranslationStatus", Backend.Text(result, "message"));
+                if (Backend.Text(result, "updated") == "True" && ready && !busy) await Refresh(false);
+            } catch (Exception error) {
+                Backend.Log("translation-update: " + error.Message);
+                if (manual) Text("TranslationStatus", "Could not look for a new version: " + error.Message);
+            } finally {
+                checkingTranslation = false;
+                Element<Button>("CheckTranslation").IsEnabled = true;
+            }
+        }
+
+        // Settings > Translation > Scan game text (launcher_api translation-scan): how many of
+        // the game's lines the translation has; the missing ones go to workspace\translation.
+        async Task ScanText() {
+            if (busy) return;
+            Text("ScanStatus", "Reading the game's text, about a minute…");
+            Element<Button>("ScanText").IsEnabled = false;
+            try {
+                if (!await Run("SCANNING GAME TEXT", new List<string> { "translation-scan" }, "SCAN DONE")) {
+                    Text("ScanStatus", "The scan stopped: " + Element<TextBlock>("StatusMessage").Text);
+                    return;
+                }
+                var scan = lastResult != null && lastResult.ContainsKey("scan") ? lastResult["scan"] as Dictionary<string, object> : null;
+                Text("ScanStatus", ScanSummary(scan));
+                Element<Button>("OpenScan").Visibility = scan != null ? Visibility.Visible : Visibility.Collapsed;
+            } finally {
+                Element<Button>("ScanText").IsEnabled = true;
+            }
+        }
+
+        // Settings > Translation > Translator (translators.py): which one translates the lines a
+        // scan finds without English. The stored key is never shown; a new one replaces it.
+        Dictionary<string, object> translatorKinds = new Dictionary<string, object>();
+
+        void FillTranslator(Dictionary<string, object> info) {
+            if (info == null) return;
+            var choice = Element<ComboBox>("TranslatorChoice");
+            var kinds = info.ContainsKey("providers") ? info["providers"] as Dictionary<string, object> : null;
+            if (kinds != null && choice.Items.Count == 0) {
+                translatorKinds = kinds;
+                choice.Items.Add(new ComboBoxItem { Content = "None (missing lines stay Japanese)", Tag = "" });
+                foreach (var kind in kinds) choice.Items.Add(new ComboBoxItem { Content = Backend.Text(kind.Value as Dictionary<string, object>, "label"), Tag = kind.Key });
+            }
+            string provider = Backend.Text(info, "provider");
+            syncing = true;
+            choice.SelectedItem = choice.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == provider) ?? (choice.Items.Count > 0 ? choice.Items[0] : null);
+            Element<TextBox>("TranslatorModel").Text = Backend.Text(info, "model");
+            Element<TextBox>("TranslatorUrl").Text = Backend.Text(info, "url");
+            syncing = false;
+            TranslatorFields();
+            Text("TranslatorStatus", provider == "" ? "" : Backend.Text(info, "has_key") == "True" ? "A key is stored for this translator, encrypted for your Windows account." : "No key stored for this translator yet.");
+        }
+
+        // Shows the fields the chosen translator needs, with its defaults where they are empty.
+        void TranslatorFields() {
+            if (syncing) return;
+            var item = Element<ComboBox>("TranslatorChoice").SelectedItem as ComboBoxItem;
+            string provider = item != null ? (string)item.Tag : "";
+            var kind = translatorKinds.ContainsKey(provider) ? translatorKinds[provider] as Dictionary<string, object> : null;
+            bool model = provider == "claude" || provider == "openai";
+            Element<FrameworkElement>("TranslatorModelRow").Visibility = model ? Visibility.Visible : Visibility.Collapsed;
+            Element<FrameworkElement>("TranslatorUrlRow").Visibility = provider == "openai" ? Visibility.Visible : Visibility.Collapsed;
+            Element<FrameworkElement>("TranslatorKeyRow").Visibility = provider != "" ? Visibility.Visible : Visibility.Collapsed;
+            Element<Button>("TranslateMissing").IsEnabled = provider != "";
+            if (kind == null) return;
+            var modelBox = Element<TextBox>("TranslatorModel");
+            var urlBox = Element<TextBox>("TranslatorUrl");
+            if (model && modelBox.Text.Trim() == "") modelBox.Text = Backend.Text(kind, "model");
+            if (provider == "openai" && urlBox.Text.Trim() == "") urlBox.Text = Backend.Text(kind, "url");
+            Element<PasswordBox>("TranslatorKey").ToolTip = provider == "openai" ? "Only if the server needs one (local servers usually do not)" : "Stored encrypted for your Windows account; leave empty to keep the stored key";
+        }
+
+        async Task SaveTranslator() {
+            var item = Element<ComboBox>("TranslatorChoice").SelectedItem as ComboBoxItem;
+            string provider = item != null ? (string)item.Tag : "";
+            var args = new List<string> { "translator-save", "--provider", provider, "--model", Element<TextBox>("TranslatorModel").Text.Trim(), "--url", Element<TextBox>("TranslatorUrl").Text.Trim() };
+            Element<Button>("SaveTranslator").IsEnabled = false;
+            try {
+                var result = await Backend.Run(args, null, Element<PasswordBox>("TranslatorKey").Password);
+                Element<PasswordBox>("TranslatorKey").Clear();
+                FillTranslator(result);
+                if (provider == "") Text("TranslatorStatus", "No translator: lines without English stay Japanese until the translation has them.");
+            } catch (Exception error) {
+                Text("TranslatorStatus", "Not saved: " + error.Message);
+            } finally {
+                Element<Button>("SaveTranslator").IsEnabled = true;
+            }
+        }
+
+        // Shows how many lines (and for Claude about what it costs) before anything is sent.
+        async Task TranslateMissing() {
+            if (busy) return;
+            Dictionary<string, object> plan;
+            try { plan = await Backend.Run(new List<string> { "translation-estimate" }, null); }
+            catch (Exception error) { Text("TranslatorStatus", error.Message); return; }
+            if (Count(plan, "lines") == "0") { Text("TranslatorStatus", "Nothing to translate: the last scan found no missing lines."); return; }
+            string usd = Backend.Text(plan, "usd");
+            string question = "Translate " + Count(plan, "lines") + " lines (" + Count(plan, "characters") + " characters) with " + Backend.Text(plan, "label") + "?"
+                + (usd != "" ? "\n\nThat costs about $" + usd + " on your Anthropic account." : "")
+                + "\n\nThe lines and the lines around them are sent to the translator. The English stays on this PC (workspace\\translation\\local.jsonl) and is used from the next Start.";
+            if (MessageBox.Show(Window, question, "Translate missing lines", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (await Run("TRANSLATING MISSING LINES", new List<string> { "translation-translate" }, "TRANSLATION DONE"))
+                Text("TranslatorStatus", Count(lastResult, "translated") + " lines translated, " + Count(lastResult, "skipped") + " developer labels left as they are, " + Count(lastResult, "failed") + " failed the checks and stay Japanese.");
+        }
+
+        static string ScanSummary(Dictionary<string, object> scan) {
+            if (scan == null) return "";
+            var places = scan.ContainsKey("places") ? scan["places"] as Dictionary<string, object> : null;
+            var parts = new List<string>();
+            foreach (var place in new[] { new[] { "game", "Game text" }, new[] { "menu", "menus" }, new[] { "startup", "start-up messages" }, new[] { "sdk", "account screens" } }) {
+                var counts = places != null && places.ContainsKey(place[0]) ? places[place[0]] as Dictionary<string, object> : null;
+                if (counts != null) parts.Add(place[1] + " " + Count(counts, "translated") + " of " + Count(counts, "japanese"));
+            }
+            return "In English: " + String.Join(", ", parts) + " Japanese lines.\n" + Count(scan, "missing") + " lines are missing (" + Count(scan, "missing_characters") + " characters). " + Count(scan, "labels") + " Chinese developer labels without English are listed apart (labels.jsonl); the game shows few of them.";
+        }
+
+        static string Count(Dictionary<string, object> data, string key) {
+            long value;
+            Int64.TryParse(Backend.Text(data, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            return value.ToString("N0", CultureInfo.InvariantCulture);
+        }
+
+        // The in-game English's part of a state (english_dll.py): is the DLL here, what it is
+        // made for, its credits and folder.
         void FillPatch(Dictionary<string, object> state) {
             var patch = state.ContainsKey("english_dll") ? state["english_dll"] as Dictionary<string, object> : null;
             if (patch == null) return;
             patchAvailable = Backend.Text(patch, "available") == "True";
             patchNote = Backend.Text(patch, "note");
             patchFolder = Backend.Text(patch, "folder");
-            Text("PatchCredits", Backend.Text(patch, "credits") + " Its releases are signed by kowa-lski and checked before they are used.");
-            Element<RadioButton>("EnglishDll").ToolTip = Backend.Text(patch, "credits") + "\n\nLoaded into the game when it starts from here (DLL injection, like XXMI mods); the game's anti-cheat (ACE) could detect it. Use at your own risk.";
+            Text("PatchCredits", Backend.Text(patch, "credits"));
+            Element<RadioButton>("EnglishDll").ToolTip = "The same translation, loaded into the game while it runs: it also covers text the game puts together itself, and with live translation (Settings > Translation) new lines too. F9 switches English and Japanese.\n\nLoaded into the game when it starts from here (DLL injection, like XXMI mods); the game's anti-cheat (ACE) could detect it. Use at your own risk.";
             Element<Button>("PatchFolder").IsEnabled = Directory.Exists(patchFolder);
-            Text("PatchStatus", patchMessage != "" ? patchMessage : patchAvailable ? "Release " + Backend.Text(patch, "release") + " is on this PC." : "Not on this PC yet.");
+            Text("PatchStatus", patchAvailable ? "Made for the game build " + Backend.Text(patch, "client") + "; a launcher update follows game updates." : patchNote);
         }
 
-        const string PatchWarning = "The Azur EN Patch by kowa-lski translates the game while it runs. When you press Start, this launcher starts the game and loads the patch's DLL into it (DLL injection, the way XXMI mods are loaded). The game files stay original.\n\nThe game's anti-cheat (ACE) could detect a DLL loaded into the game. Use it at your own risk.\n\nUse the Azur EN Patch?";
-
-        // Asks kowa-lski's signed release channel for a newer Azur EN Patch (english_dll.py
-        // downloads, checks and unpacks it): once per session in the background while the patch
-        // is chosen, and from Settings on request.
-        async Task CheckPatch(bool manual) {
-            if (preview || checkingPatch || (!manual && patchChecked)) return;
-            checkingPatch = true; patchChecked = true;
-            Element<Button>("PatchUpdate").IsEnabled = false;
-            Text("PatchStatus", "Checking for a newer release…");
-            UpdateState();
+        // Live translation (english_dll.live_session): runs while the game does, after a start
+        // with the in-game English; its progress shows while the game runs.
+        string liveStatus = "";
+        async Task LiveTranslation() {
+            liveStatus = "Live translation on.   ";
             try {
-                var result = await Backend.Run(new List<string> { "english-update" }, null);
-                var update = result.ContainsKey("english_dll_update") ? result["english_dll_update"] as Dictionary<string, object> : null;
-                string release = Backend.Text(update, "release");
-                patchMessage = Backend.Text(update, "updated") == "True" ? "Release " + release + " downloaded and checked." : "Release " + release + " is the newest.";
-                FillPatch(result);
+                var result = await Backend.Run(new List<string> { "live-translate" }, line => Window.Dispatcher.BeginInvoke(new Action(() => { liveStatus = line + "   "; UpdateState(); })));
+                Backend.Log("live-translate: " + Backend.Text(result, "translated") + " lines translated" + (Backend.Text(result, "message") != "" ? " (" + Backend.Text(result, "message") + ")" : ""));
             } catch (Exception error) {
-                Backend.Log("english-update: " + error.Message);
-                patchMessage = "Could not check for an update: " + error.Message;
-                Text("PatchStatus", patchMessage);
+                Backend.Log("live-translate: " + error.Message);
             } finally {
-                checkingPatch = false;
-                Element<Button>("PatchUpdate").IsEnabled = true;
-                UpdateState();
+                liveStatus = "";
             }
         }
 
@@ -825,14 +970,14 @@ namespace ApModding.Launcher {
             bool englishOn = Toggle("EnglishToggle").IsChecked == true, patchChosen = Element<RadioButton>("EnglishDll").IsChecked == true;
             Element<FrameworkElement>("EnglishChoice").Visibility = englishOn ? Visibility.Visible : Visibility.Collapsed;
             Text("EnglishNote", patchChosen
-                ? (patchAvailable ? patchNote : checkingPatch ? "Getting the Azur EN Patch from kowa-lski's GitLab…" : "Not on this PC yet: Settings > Azur EN Patch > Check for update.")
-                : (englishAvailable ? "This launcher's community translation, patched into the game files while you play." : englishNote));
+                ? patchNote
+                : (englishAvailable ? "Translation " + translationVersion + ", patched into the game files while you play." : englishNote));
             if (busy || !ready) return;
             Element<Button>("PrimaryButton").IsEnabled = !running && gameOk;
             Element<Button>("EditButton").IsEnabled = gameOk;
             Text("PrimaryText", running ? "Running" : "Start");
             Element<Button>("RestoreButton").IsEnabled = !running && installed != null;
-            if (running && watching) { Message("GAME RUNNING", englishStatus + "Your edits are active. Keep this window open: the original files go back when the game closes."); Dot("#A9D6C2"); }
+            if (running && watching) { Message("GAME RUNNING", englishStatus + liveStatus + "Your edits are active. Keep this window open: the original files go back when the game closes."); Dot("#A9D6C2"); }
             else if (running) { Message("GAME RUNNING", "Started outside this launcher, so without your edits."); Dot("#D6C49C"); }
             else if (!gameOk) { Message("GAME FOLDER NEEDED", "Open Settings and choose the folder with AzurPromiliaJP.exe."); Dot("#F0A79F"); }
             else if (!String.IsNullOrEmpty(problem)) { Message("SOMETHING WENT WRONG", problem + "   Details: Settings > Launcher log."); Dot("#F0A79F"); }
@@ -865,6 +1010,7 @@ namespace ApModding.Launcher {
                 if (loaded != null) englishStatus = Backend.Text(loaded, "message") + "   ";
                 Message("GAME STARTED", englishStatus + "Your edits are active. Keep this window open: the original files go back when the game closes.");
                 if (loaded != null && Backend.Text(loaded, "ok") != "True") Dot("#D6C49C");
+                if (loaded != null && Backend.Text(loaded, "ok") == "True" && settings.LiveTranslation) { var live = LiveTranslation(); }   // in the background
             }
         }
 

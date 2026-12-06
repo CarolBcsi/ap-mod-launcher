@@ -2,6 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from ap_modding import translation_db
+from ap_modding.translation_db import Entry
 from tools.build_release import validate_release, write_manifest
 from tools.update_install import update
 
@@ -73,14 +75,16 @@ def test_update_rejects_a_manifest_that_targets_workspace(tmp_path: Path):
 def test_release_manifest_excludes_workspace_and_release_validation_rejects_leaks(
     tmp_path: Path,
 ):
+    translation_db.write(tmp_path / "translation", [Entry("確定", "OK")], "2026.12.05.1", "1")
     required = {
         "AP Mod Launcher.exe": b"exe",
-        "english/strings.translatable.jsonl": b"translations",
-        "english/ui_text.json": b"{}",
-        "english/startup_text.json": b"{}",
-        "english-dll/azur-en-patch-standalone.zip": b"zip",
-        "english-dll/release-stable.json": b"{}",
-        "english-dll/NOTICE.txt": b"notice",
+        "translation/README.md": b"credits",
+        "english-dll/ap-english.dll": b"dll",
+        "english-dll/3dmloader.dll": b"loader",
+        "english-dll/ingame.json": b"{}",
+        "english-dll/LICENSE": b"agpl",
+        "english-dll/NOTICE": b"notice",
+        "english-dll/ap-english-source.zip": b"zip",
         "Update existing install.bat": b"update",
         "tools/update_install.py": b"update",
         "workspace/characters/names.json": b"{}",

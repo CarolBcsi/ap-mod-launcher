@@ -8,9 +8,10 @@ import json
 import shutil
 from pathlib import Path
 
+from ap_modding import translation_db
 from ap_modding.assets import AssetLoader
 from ap_modding.catalog import BundleRef, current_manifest
-from ap_modding.english import PROGRAM_DATA, apply_english, resolve
+from ap_modding.english import apply_english, resolve
 from ap_modding.installation import GameInstall
 from ap_modding.modbuild import ModBuilder
 from ap_modding.patchset import PatchSet, rebuild_bundles
@@ -18,9 +19,6 @@ from ap_modding.patchset import PatchSet, rebuild_bundles
 WORKSPACE = Path("workspace")
 DEFAULT_CATALOG = WORKSPACE / "catalog.sqlite"
 DEFAULT_MODS = WORKSPACE / "mods"
-# The translation ships with the program (not in the workspace, which people copy from
-# an older version when they update).
-DEFAULT_ENGLISH = PROGRAM_DATA
 DEFAULT_STAGING = WORKSPACE / "staging" / "current"
 DEFAULT_MODEL_CACHE = WORKSPACE / "cache" / "model-builds"
 # Stored with every build: a build made by an older version of these tools is never reused
@@ -65,9 +63,7 @@ def _sha256(data: bytes) -> str:
 def _model_source_key(builder: ModBuilder) -> str:
     """Content key for one effective edit after shared parts/global switches are resolved."""
     digest = hashlib.sha256(f"model-builder-{BUILDER}\0".encode())
-    digest.update(
-        json.dumps(builder.mod, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    )
+    digest.update(json.dumps(builder.mod, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     files = sorted({e.get("file") for e in builder.mod.get("edits", []) if e.get("file")})
     for relative in files:
         digest.update(b"\0" + relative.encode("utf-8") + b"\0")
@@ -219,12 +215,13 @@ def build_selection(
     english: bool,
     staging: Path = DEFAULT_STAGING,
     catalog: Path = DEFAULT_CATALOG,
-    english_dir: Path | None = None,
     log=print,
     remove: tuple = (),
+    translation: tuple[Path, Path] = (translation_db.PROGRAM_DIR, translation_db.WORKSPACE_DIR),
 ) -> dict:
     """remove: "skirt" and/or "tail" to take them off every mod in this selection, "fade"
-    to keep every character visible when the camera looks up from below."""
+    to keep every character visible when the camera looks up from below. translation: the
+    shipped and the downloaded translation folders (the newer copy is used)."""
     loader = AssetLoader(install, catalog)
     patch = PatchSet(install)
     planned: list[tuple[str, ModBuilder]] = []
@@ -262,22 +259,23 @@ def build_selection(
             log("Shared game bundles detected; combining edits safely: " + ", ".join(names))
             new_bundles = _build_together(install, catalog, planned, log)
         else:
-            new_bundles = {
-                ref: data for _, bundles in built for ref, data in bundles.items()
-            }
+            new_bundles = {ref: data for _, bundles in built for ref, data in bundles.items()}
         packs: dict = {}
         for ref, data in new_bundles.items():
             packs.setdefault(ref.file(install), {})[ref.offset] = data
         for target, replacements in packs.items():
             patch.splice(current_manifest(install), target, replacements, owner="model mods")
+    used = ""
     if english:
-        if english_dir is None:
-            status = resolve(install)
-            if not status.enabled or status.path is None:
-                raise RuntimeError(status.reason)
-            english_dir = status.path
-        log("Applying the English patch ...")
-        apply_english(install, english_dir, patch, log=log, loader=loader)
+        program, downloaded = translation
+        status = resolve(install, program, downloaded)
+        db = translation_db.load(program, downloaded, log) if status.enabled else None
+        if db is None:
+            raise RuntimeError(status.reason)
+        used = translation_db.fingerprint(program, downloaded)
+        local = f" and {db.local:,} lines translated on this PC" if db.local else ""
+        log(f"Applying the English translation {db.version}{local} ...")
+        apply_english(install, db, patch, log=log, loader=loader, cache=downloaded)
     if staging.exists():
         shutil.rmtree(staging)
     selection = {
@@ -285,6 +283,7 @@ def build_selection(
         "english": english,
         "remove": list(remove),
         "builder": BUILDER,
+        "translation": used,  # the translation version (a new one means building again)
     }
     plan = patch.stage(staging, selection)
     log(f"Staged {len(plan['files'])} files.")

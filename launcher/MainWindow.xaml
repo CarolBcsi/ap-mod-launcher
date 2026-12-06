@@ -40,6 +40,12 @@
       <Setter Property="Padding" Value="10,9"/><Setter Property="FontSize" Value="12"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="#182A39"/><Setter Property="Foreground" Value="#F0EEE6"/>
+      <Setter Property="BorderBrush" Value="#415563"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,9"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="#F0EEE6"/>
+    </Style>
     <Style x:Key="FieldLabel" TargetType="TextBlock"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#C7C6C0"/><Setter Property="Margin" Value="0,20,0,8"/></Style>
     <Style TargetType="ScrollBar">
       <Setter Property="Width" Value="6"/><Setter Property="Background" Value="Transparent"/>
@@ -163,11 +169,11 @@
         <StackPanel Grid.Row="2">
           <Border Height="1" Background="#304C6071" Margin="0,10,0,2"/>
           <ToggleButton x:Name="EnglishToggle" Style="{StaticResource Switch}" Margin="0,8,0,0">
-            <StackPanel><TextBlock Text="English translation" FontSize="13" Foreground="#F0EEE6"/><TextBlock x:Name="EnglishNote" Text="Community translation, patched into the game files" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/></StackPanel>
+            <StackPanel><TextBlock Text="English translation" FontSize="13" Foreground="#F0EEE6"/><TextBlock x:Name="EnglishNote" Text="Patched into the game files while you play" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/></StackPanel>
           </ToggleButton>
           <StackPanel x:Name="EnglishChoice" Orientation="Horizontal" Margin="0,4,0,2">
-            <RadioButton x:Name="EnglishFiles" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="Launcher translation" AutomationProperties.Name="English: this launcher's translation"/>
-            <RadioButton x:Name="EnglishDll" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="Azur EN Patch by kowa-lski" AutomationProperties.Name="English: Azur EN Patch by kowa-lski"/>
+            <RadioButton x:Name="EnglishFiles" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="Game files" AutomationProperties.Name="English in the game files"/>
+            <RadioButton x:Name="EnglishDll" GroupName="EnglishSource" Style="{StaticResource Choice}" Content="In-game" AutomationProperties.Name="English in the game while it runs" ToolTip="The launcher loads its English DLL into the game while it runs (DLL injection); the game files stay original. Also covers text the game puts together itself. The game's anti-cheat (ACE) could detect it: use at your own risk."/>
           </StackPanel>
           <ToggleButton x:Name="RemoveSkirts" Style="{StaticResource Switch}" Margin="0,6,0,0" Content="Remove skirts on every edit"/>
           <ToggleButton x:Name="RemoveTails" Style="{StaticResource Switch}" Margin="0,2,0,0" Content="Remove tails on every edit"/>
@@ -247,13 +253,41 @@
               <TextBlock Text="Performance overlay" Style="{StaticResource FieldLabel}"/>
               <TextBlock x:Name="FpsNote" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="FPS needs Windows' permission to read frame timings, the same one the Xbox Game Bar asks for. Windows asks for admin approval once; sign out of Windows and back in afterwards."/>
               <Button x:Name="AllowFps" Content="Allow FPS" Margin="0,8,0,0" Padding="9,8"/>
-              <TextBlock Text="Azur EN Patch" Style="{StaticResource FieldLabel}"/>
-              <TextBlock x:Name="PatchCredits" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="Azur EN Patch by kowa-lski (gitlab.com/kowa-lski/azur-en-patch, GNU AGPLv3)."/>
-              <TextBlock x:Name="PatchStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <TextBlock Text="Translation" Style="{StaticResource FieldLabel}"/>
+              <TextBlock x:Name="TranslationText" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/>
+              <ToggleButton x:Name="TranslationAutoToggle" Style="{StaticResource Switch}" Margin="0,4,0,0" Content="Download new versions when the launcher starts" ToolTip="Reads the translation's version number from GitHub (ph1-st/ap-mod-launcher) and downloads a newer one; nothing about you is sent"/>
               <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                <Button x:Name="PatchUpdate" Content="Check for update" Margin="0,0,4,0" Padding="9,8" ToolTip="Ask kowa-lski's GitLab for a newer signed release"/>
-                <Button x:Name="PatchFolder" Grid.Column="1" Content="Licence and source" Margin="4,0,0,0" Padding="9,8" ToolTip="The patch as published: its licence, source code and notices"/>
+                <Button x:Name="CheckTranslation" Content="Check now" Margin="0,0,4,0" Padding="9,8"/>
+                <Button x:Name="ScanText" Grid.Column="1" Content="Scan game text" Margin="4,0,0,0" Padding="9,8" ToolTip="Reads every Japanese line of the game and lists the ones the translation does not have yet (about a minute; nothing is changed)"/>
               </Grid>
+              <TextBlock x:Name="TranslationStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <TextBlock x:Name="ScanStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <Button x:Name="OpenScan" Content="Open the list of missing lines" Margin="0,6,0,0" Padding="9,8" Visibility="Collapsed"/>
+              <TextBlock Text="Translator for missing lines" Style="{StaticResource FieldLabel}"/>
+              <TextBlock FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="Translates the lines a scan finds without English, on this PC only: they fill the translation's gaps until a new version has them. Claude and ChatGPT read the lines around each line, and the story too with a lore book in workspace\translation\context. Keys are stored encrypted for your Windows account."/>
+              <ComboBox x:Name="TranslatorChoice" FontSize="12" Height="34" Margin="0,8,0,0" AutomationProperties.Name="Translator"/>
+              <Grid x:Name="TranslatorModelRow" Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="Model" FontSize="11" Foreground="#C0CCD5" VerticalAlignment="Center"/>
+                <TextBox x:Name="TranslatorModel" Grid.Column="1" AutomationProperties.Name="Translator model" ToolTip="The model's name, e.g. claude-opus-5-5, or the name of a local model"/>
+              </Grid>
+              <Grid x:Name="TranslatorUrlRow" Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="Server" FontSize="11" Foreground="#C0CCD5" VerticalAlignment="Center"/>
+                <TextBox x:Name="TranslatorUrl" Grid.Column="1" AutomationProperties.Name="Translator server address" ToolTip="https://api.openai.com/v1, or a local server: http://localhost:11434/v1 (Ollama), http://localhost:1234/v1 (LM Studio)"/>
+              </Grid>
+              <Grid x:Name="TranslatorKeyRow" Margin="0,6,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="API key" FontSize="11" Foreground="#C0CCD5" VerticalAlignment="Center"/>
+                <PasswordBox x:Name="TranslatorKey" Grid.Column="1" AutomationProperties.Name="Translator API key"/>
+              </Grid>
+              <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Button x:Name="SaveTranslator" Content="Save" Margin="0,0,4,0" Padding="9,8"/>
+                <Button x:Name="TranslateMissing" Grid.Column="1" Content="Translate missing lines" Margin="4,0,0,0" Padding="9,8" ToolTip="Shows how many lines and, for Claude, about what it costs before anything is sent"/>
+              </Grid>
+              <TextBlock x:Name="TranslatorStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <ToggleButton x:Name="LiveToggle" Style="{StaticResource Switch}" Margin="0,8,0,0" Content="Live translation while I play (In-game)" ToolTip="With the In-game English: text the translation lacks is sent to the translator above while you play, and shows in English the next time the game shows it. It uses your translator's key (Claude costs a little per line)."/>
+              <TextBlock Text="In-game translation" Style="{StaticResource FieldLabel}"/>
+              <TextBlock x:Name="PatchCredits" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="The launcher's in-game English: a fork of the Azur EN Patch by kowa-lski (GNU AGPLv3, source included)."/>
+              <TextBlock x:Name="PatchStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              <Button x:Name="PatchFolder" Content="Licence and source" Margin="0,8,0,0" Padding="9,8" ToolTip="The in-game English DLL: its licence, notices and complete source code"/>
               <TextBlock Text="Launcher updates" Style="{StaticResource FieldLabel}"/>
               <TextBlock x:Name="VersionText" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/>
               <ToggleButton x:Name="AutoUpdateToggle" Style="{StaticResource Switch}" Margin="0,4,0,0" Content="Look for a new version when the launcher starts" ToolTip="Asks GitHub (ph1-st/ap-mod-launcher) for the latest release; nothing about you is sent"/>

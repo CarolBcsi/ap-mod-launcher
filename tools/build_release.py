@@ -6,8 +6,9 @@ player's own game on first use).
 
 Contents: AP Mod Launcher.exe (+ launcher/), a standalone Python 3.13 with the project's
 dependencies (python/), the mod tools (src/), the editor scripts and a portable Blender
-(blender/), the community English translation (english/), the Azur EN Patch by kowa-lski as
-published (english-dll/), the character names (workspace/), README.txt and the licences.
+(blender/), the English translation database (translation/), the in-game English DLL built
+from dll/ with its source (english-dll/), the character names (workspace/), README.txt and
+the licences.
 """
 
 from __future__ import annotations
@@ -84,11 +85,11 @@ get_pyfmodex_system_instance = raw_to_wav = sound_to_wav = subsound_to_wav = _un
 '''
 
 
-def run(*cmd: str) -> str:
+def run(*cmd: str, cwd: Path | None = None) -> str:
     print("  >", " ".join(cmd))
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}  # not the dev venv
     proc = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=Path.home(), env=env, check=False
+        cmd, capture_output=True, text=True, cwd=cwd or Path.home(), env=env, check=False
     )
     if proc.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)} failed:\n{proc.stdout}\n{proc.stderr}")
@@ -143,43 +144,55 @@ def copy_blender(source: Path, out: Path) -> None:
     (out / "portable").mkdir(exist_ok=True)  # Blender keeps its settings here, not in AppData
 
 
-def bundle_english_dll(out: Path, cache: Path) -> None:
-    """kowa-lski's newest signed Azur EN Patch release exactly as published (the package zip
-    and its signed manifest) with a notice, checked and unpacked once the way the launcher
-    does it. Without a connection the release an earlier build cached is used."""
-    import tempfile
+CLIENT = "JP 1.0.2 (game 1.0.0.16, revision 3273853)"  # the build dll/ supports
+DLL_SOURCES = ("build.zig", "build.zig.zon", "config.zon", "LICENSE", "NOTICE", "README.md")
 
+
+def zig() -> str:
+    """Zig 0.16.0: ZIG, the copy in build-tools/, or one on the PATH."""
+    found = os.environ.get("ZIG")
+    if found:
+        return found
+    local = REPO / "build-tools" / "zig-x86_64-windows-0.16.0" / "zig.exe"
+    return str(local) if local.is_file() else "zig"
+
+
+def build_ingame(out: Path) -> None:
+    """The in-game English: dll/ (our fork of the Azur EN Patch, GNU AGPLv3) tested and built,
+    with 3dmloader, the licences, its complete source and ingame.json (what the launcher
+    checks before it loads them)."""
+    source = REPO / "dll"
+    run(zig(), "build", "test", cwd=source)
+    run(zig(), "build", "dll", "-Doptimize=ReleaseSmall", cwd=source)
+    out.mkdir()
+    shutil.copy2(source / "zig-out" / "bin" / "ap-english.dll", out / "ap-english.dll")
+    loader = source / "vendor" / "3dmloader"
+    shutil.copy2(loader / "3dmloader.dll", out / "3dmloader.dll")
+    for name in ("LICENSE", "NOTICE", "README.md"):
+        shutil.copy2(source / name, out / name)
+    (out / "3dmloader").mkdir()
+    for name in ("LICENSE.GPL.txt", "COPYING.txt", "AUTHORS.txt", "PROVENANCE.md"):
+        shutil.copy2(loader / name, out / "3dmloader" / name)
+    with zipfile.ZipFile(out / "ap-english-source.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        files = [source / name for name in DLL_SOURCES]
+        for folder in ("src", "assets", "vendor"):
+            files += [f for f in sorted((source / folder).rglob("*")) if f.is_file()]
+        for path in files:
+            archive.write(path, path.relative_to(source).as_posix())
     sys.path.insert(0, str(REPO / "src"))
     from ap_modding import english_dll
 
-    cache.mkdir(parents=True, exist_ok=True)
-    cached = cache / english_dll.SIGNED_NAME
-    try:
-        signed = english_dll.download(english_dll.CHANNEL, english_dll.MAX_METADATA).decode()
-        info = english_dll.read_release(signed, allow_expired=False)
-    except english_dll.ReleaseError as exc:
-        if not cached.is_file():
-            raise
-        print(f"  {exc} Using the release cached by an earlier build.")
-        signed = cached.read_bytes().decode()
-        info = english_dll.read_release(signed, allow_expired=True)
-    package = cache / f"{info['sha256']}.zip"
-    if not package.is_file() or _sha256(package) != info["sha256"]:
-        package.write_bytes(english_dll.download(info["download_url"], info["size"]))
-    cached.write_bytes(signed.encode())
-    out.mkdir()
-    shutil.copy2(package, out / english_dll.PACKAGE_NAME)
-    (out / english_dll.SIGNED_NAME).write_bytes(signed.encode())
-    notice = (REPO / "tools" / "release" / "AZUR-EN-PATCH.txt").read_text(encoding="utf-8")
-    (out / "NOTICE.txt").write_text(
-        notice.replace("{release}", str(info["release_version"])), encoding="utf-8"
-    )
-    release = english_dll.local_releases(out, None)
-    if [r.version for r in release] != [info["release_version"]]:
-        raise RuntimeError("the bundled Azur EN Patch release does not verify")
-    with tempfile.TemporaryDirectory() as scratch:
-        english_dll.prepare(release[0], Path(scratch))  # every file it loads, checked
-    print(f"  release {info['release_version']} (revision {info['revision'][:10]})")
+    info = {
+        "version": VERSION,
+        "client": CLIENT,
+        "dll_sha256": _sha256(out / "ap-english.dll"),
+        "loader_sha256": _sha256(out / "3dmloader.dll"),
+    }
+    if info["loader_sha256"] != english_dll.LOADER_SHA256:
+        raise RuntimeError("dll/vendor/3dmloader/3dmloader.dll is not the pinned loader build")
+    (out / "ingame.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    english_dll.shipped(out)  # what the launcher checks
+    print(f"  ap-english.dll {info['dll_sha256'][:12]} for {CLIENT}")
 
 
 def _sha256(path: Path) -> str:
@@ -221,18 +234,30 @@ def validate_release(root: Path, version: str) -> None:
         raise RuntimeError("release contains user workspace files: " + ", ".join(map(str, leaked)))
     required = (
         root / "AP Mod Launcher.exe",
-        root / "english" / "strings.translatable.jsonl",
-        root / "english" / "ui_text.json",
-        root / "english" / "startup_text.json",
-        root / "english-dll" / "azur-en-patch-standalone.zip",
-        root / "english-dll" / "release-stable.json",
-        root / "english-dll" / "NOTICE.txt",
+        root / "translation" / "english.jsonl",
+        root / "translation" / "manifest.json",
+        root / "translation" / "README.md",
+        root / "english-dll" / "ap-english.dll",
+        root / "english-dll" / "3dmloader.dll",
+        root / "english-dll" / "ingame.json",
+        root / "english-dll" / "LICENSE",
+        root / "english-dll" / "NOTICE",
+        root / "english-dll" / "ap-english-source.zip",
         root / "Update existing install.bat",
         root / "tools" / "update_install.py",
     )
     missing = [str(path.relative_to(root)) for path in required if not path.is_file()]
     if missing:
         raise RuntimeError("release is missing: " + ", ".join(missing))
+    sys.path.insert(0, str(REPO / "src"))
+    from ap_modding import translation_db
+
+    if translation_db.read_copy(root / "translation", "program") is None:
+        raise RuntimeError("the release's translation does not match its manifest")
+    shipped = (root / "translation" / "english.jsonl").read_bytes()
+    listed = json.loads((root / "translation" / "manifest.json").read_text(encoding="utf-8"))
+    if translation_db.sha256(shipped) != listed["sha256"]:
+        raise RuntimeError("the release's translation does not match its SHA-256")
     manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
     if manifest.get("version") != version:
         raise RuntimeError("release manifest has the wrong version")
@@ -291,12 +316,14 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
     for script in BLENDER_SCRIPTS:
         shutil.copy2(REPO / "blender" / script, root / "blender" / script)
 
-    print("english")
+    print("translation")
     # next to the program, not in the workspace (people copy their old workspace into a
-    # new version); without the dot files (caches written on this PC) and game files
-    shutil.copytree(REPO / "english", root / "english", ignore=shutil.ignore_patterns(".*", "*.r"))
-    print("english patch (Azur EN Patch by kowa-lski)")
-    bundle_english_dll(root / "english-dll", dist / "cache" / "english-dll")
+    # new version); newer versions are downloaded into workspace/translation
+    (root / "translation").mkdir()
+    for file_name in ("english.jsonl", "manifest.json", "README.md"):
+        shutil.copy2(REPO / "translation" / file_name, root / "translation" / file_name)
+    print("in-game English (dll/)")
+    build_ingame(root / "english-dll")
 
     print("workspace (no game files)")
     ws = root / "workspace"
