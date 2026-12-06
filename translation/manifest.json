@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.12.06.4",
+  "version": "2026.12.06.5",
   "game": "3330236",
   "file": "english.jsonl",
   "size": 19798699,
@@ -11,5 +11,31 @@
     "official": 168,
     "machine": 2533,
     "skip": 4241
+  },
+  "lore": {
+    "style.md": {
+      "size": 20267,
+      "sha256": "e2ba729d64de1d99a0a19e368cd7c4d4137cbef1583a889db3b293317d0156ac"
+    },
+    "characters.md": {
+      "size": 103312,
+      "sha256": "06f58fd7b22edc7bf447cb78d72786d950c238a9c667712a84eb069509474214"
+    },
+    "world.md": {
+      "size": 58090,
+      "sha256": "ab0c14779ed93039eeaa94c74de0db3b2cd13dfbd921714e9e02c8f6c1fecfe2"
+    },
+    "story.md": {
+      "size": 40478,
+      "sha256": "a28e14860a028771242c38168705d80ef1fb29936deab03b0df3a72f734716f1"
+    },
+    "glossary.jsonl": {
+      "size": 1719926,
+      "sha256": "a791c1e800c45a559b8e6341a3d682373ea4a94f4f974214bf148ff783149b6f"
+    },
+    "scenes.jsonl": {
+      "size": 412201,
+      "sha256": "12792ed8a3572d3e39c40857b9ea19b6bebbe6141e57e8f4c18477b25d63ec11"
+    }
   }
 }

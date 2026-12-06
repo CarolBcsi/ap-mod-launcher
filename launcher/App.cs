@@ -107,6 +107,7 @@ namespace ApModding.Launcher {
         public bool Overlay;                 // performance overlay over the game window
         public bool AutoUpdate = true;       // look for a new launcher version at start
         public bool TranslationAutoUpdate = true;   // download a newer translation at start
+        public string TranslationSource = "";        // where it comes from ("": ph1st's repository)
         public bool LiveTranslation;         // translate missing lines while playing (In-game)
     }
 
@@ -499,6 +500,7 @@ namespace ApModding.Launcher {
             translationAuto.IsChecked = settings.TranslationAutoUpdate;
             translationAuto.Checked += (s, e) => { settings.TranslationAutoUpdate = true; Save(); };
             translationAuto.Unchecked += (s, e) => { settings.TranslationAutoUpdate = false; Save(); };
+            Element<TextBox>("TranslationSource").Text = settings.TranslationSource ?? "";
             Element<Button>("PatchFolder").Click += (s, e) => OpenFolder(patchFolder);
             Element<ComboBox>("CharacterChoice").SelectionChanged += (s, e) => {
                 var item = Element<ComboBox>("CharacterChoice").SelectedItem as ComboBoxItem;
@@ -700,9 +702,12 @@ namespace ApModding.Launcher {
             translationVersion = Backend.Text(info, "version");
             int lines;
             Int32.TryParse(Backend.Text(info, "entries"), NumberStyles.Integer, CultureInfo.InvariantCulture, out lines);
-            string from = Backend.Text(info, "source") == "downloaded" ? "downloaded from GitHub" : "shipped with this launcher";
+            string origin = Backend.Text(info, "from");
+            bool ph1st = origin == "" || origin.Contains("/ph1-st/ap-mod-launcher/");
+            string from = Backend.Text(info, "source") == "downloaded" ? (ph1st ? "downloaded from GitHub" : "downloaded from " + origin) : "shipped with this launcher";
+            string lore = Backend.Text(info, "lore") != "" && Backend.Text(info, "lore") != "0" ? " With its lore book (story, characters, world, every name), which translators read first." : "";
             Text("TranslationText", translationVersion == "" ? "No translation on this PC: press Check now."
-                : "Version " + translationVersion + ", " + lines.ToString("N0", CultureInfo.InvariantCulture) + " lines, " + from + ". It is one database in the launcher's GitHub repository; new versions follow game updates.");
+                : "Version " + translationVersion + ", " + lines.ToString("N0", CultureInfo.InvariantCulture) + " lines, " + from + "." + lore + " New versions follow game updates.");
             Element<RadioButton>("EnglishFiles").ToolTip = "The launcher's translation" + (translationVersion != "" ? " (version " + translationVersion + ")" : "") + ", patched into the game files when you press Start and taken out when the game closes. Nothing is loaded into the game." + (translationCredits != "" ? "\n\n" + translationCredits : "");
         }
 
@@ -713,8 +718,14 @@ namespace ApModding.Launcher {
             checkingTranslation = true;
             Element<Button>("CheckTranslation").IsEnabled = false;
             if (manual) Text("TranslationStatus", "Looking for a new version…");
+            if (manual) {   // the source as typed now
+                settings.TranslationSource = Element<TextBox>("TranslationSource").Text.Trim();
+                Save();
+            }
+            var args = new List<string> { "translation-update" };
+            if (!String.IsNullOrEmpty(settings.TranslationSource)) { args.Add("--source"); args.Add(settings.TranslationSource); }
             try {
-                var result = await Backend.Run(new List<string> { "translation-update" }, null);
+                var result = await Backend.Run(args, null);
                 FillTranslation(result, null);
                 if (manual || Backend.Text(result, "updated") == "True") Text("TranslationStatus", Backend.Text(result, "message"));
                 if (Backend.Text(result, "updated") == "True" && ready && !busy) await Refresh(false);
@@ -813,12 +824,14 @@ namespace ApModding.Launcher {
             catch (Exception error) { Text("TranslatorStatus", error.Message); return; }
             if (Count(plan, "lines") == "0") { Text("TranslatorStatus", "Nothing to translate: the last scan found no missing lines."); return; }
             string usd = Backend.Text(plan, "usd");
+            bool reads = Backend.Text(plan, "lore") == "True";
             string question = "Translate " + Count(plan, "lines") + " lines (" + Count(plan, "characters") + " characters) with " + Backend.Text(plan, "label") + "?"
+                + (reads ? "\n\nFirst the new lines are read into the lore book (new names, story, characters, world); then they are translated with it." : "")
                 + (usd != "" ? "\n\nThat costs about $" + usd + " on your Anthropic account." : "")
-                + "\n\nThe lines and the lines around them are sent to the translator. The English stays on this PC (workspace\\translation\\local.jsonl) and is used from the next Start.";
+                + "\n\nThe lines and the lines around them are sent to the translator. The English stays on this PC (workspace\\translation\\local.jsonl" + (reads ? ", the lore book's additions in lore-local.jsonl" : "") + ") and is used from the next Start. To share it with everyone, send " + (reads ? "both files" : "the file") + " to the translation's GitHub repository.";
             if (MessageBox.Show(Window, question, "Translate missing lines", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             if (await Run("TRANSLATING MISSING LINES", new List<string> { "translation-translate" }, "TRANSLATION DONE"))
-                Text("TranslatorStatus", Count(lastResult, "translated") + " lines translated, " + Count(lastResult, "skipped") + " developer labels left as they are, " + Count(lastResult, "failed") + " failed the checks and stay Japanese.");
+                Text("TranslatorStatus", (lastResult != null && lastResult.ContainsKey("names") ? "The lore book learned " + Count(lastResult, "names") + " new names. " : "") + Count(lastResult, "translated") + " lines translated, " + Count(lastResult, "skipped") + " developer labels left as they are, " + Count(lastResult, "failed") + " failed the checks and stay Japanese.");
         }
 
         static string ScanSummary(Dictionary<string, object> scan) {

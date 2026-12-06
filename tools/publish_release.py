@@ -36,9 +36,7 @@ def credential() -> str:
         capture_output=True,
         check=False,
     )
-    values = dict(
-        line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line
-    )
+    values = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
     if proc.returncode or not values.get("password"):
         raise RuntimeError("GitHub credentials were not found (set GITHUB_TOKEN or sign in to Git)")
     return values["password"]
@@ -141,13 +139,9 @@ def publish(api: GitHub, tag: str, title: str, notes: str, assets: list[Path]) -
     )  # a draft left by an earlier, interrupted run
     payload = {"tag_name": tag, "name": title, "body": notes, "prerelease": False}
     if release:
-        release = api.request(
-            "PATCH", f"/repos/{api.repo}/releases/{release['id']}", payload
-        )
+        release = api.request("PATCH", f"/repos/{api.repo}/releases/{release['id']}", payload)
     else:
-        release = api.request(
-            "POST", f"/repos/{api.repo}/releases", {**payload, "draft": True}
-        )
+        release = api.request("POST", f"/repos/{api.repo}/releases", {**payload, "draft": True})
     for path in assets:
         upload_asset(api, release["id"], path)
     api.request(
@@ -163,9 +157,7 @@ def main() -> int:
     parser.add_argument("--repo", default="ph1-st/ap-mod-launcher")
     parser.add_argument("--tag", default=f"v{VERSION}")
     parser.add_argument("--title", default=f"AP Mod Launcher {VERSION}")
-    parser.add_argument(
-        "--notes", type=Path, default=ROOT / "docs" / f"RELEASE_NOTES_{VERSION}.md"
-    )
+    parser.add_argument("--notes", type=Path, default=ROOT / "docs" / f"RELEASE_NOTES_{VERSION}.md")
     parser.add_argument("--asset", type=Path, action="append", required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()

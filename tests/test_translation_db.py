@@ -123,6 +123,91 @@ def test_a_download_that_does_not_match_its_manifest_changes_nothing(tmp_path: P
     assert translation_db.current(program, workspace).version == "2026.12.06.1"
 
 
+def _remote_with_lore(tmp_path: Path, entries, version, base=translation_db.RAW):
+    """A source's files: the database and a lore book, listed in its manifest."""
+    folder = tmp_path / f"remote-{version}"
+    (folder / "lore").mkdir(parents=True)
+    (folder / "lore" / "story.md").write_text("# Story\n\nTerara joins.", encoding="utf-8")
+    (folder / "lore" / "glossary.jsonl").write_text(
+        '{"jp": "テララ", "en": "Terara", "type": "character", "about": "A Beastfolk girl"}\n',
+        encoding="utf-8",
+    )
+    manifest = translation_db.write(folder, entries, version, "3330236")
+    files = {
+        base + "manifest.json": json.dumps(manifest).encode(),
+        base + "english.jsonl": (folder / "english.jsonl").read_bytes(),
+        base + "lore/story.md": (folder / "lore" / "story.md").read_bytes(),
+        base + "lore/glossary.jsonl": (folder / "lore" / "glossary.jsonl").read_bytes(),
+    }
+    asked = []
+
+    def get(url, limit):
+        asked.append(url)
+        body = files[url]
+        assert len(body) <= limit
+        return body
+
+    return get, asked, files, manifest
+
+
+def test_the_lore_book_is_listed_in_the_manifest_and_comes_with_the_database(tmp_path: Path):
+    program, workspace = tmp_path / "program", tmp_path / "workspace"
+    _write(program, [Entry("確定", "OK")], "2026.12.06.1")
+    assert "lore" not in json.loads((program / "manifest.json").read_text(encoding="utf-8"))
+    get, asked, files, manifest = _remote_with_lore(tmp_path, [Entry("確定", "OK")], "2026.12.07.1")
+    assert set(manifest["lore"]) == {"story.md", "glossary.jsonl"}
+    result = translation_db.update(program, workspace, get, log=lambda text: None)
+    assert result["updated"] and "lore book" in result["message"]
+    found = translation_db.lore_files(program, workspace)
+    assert set(found) == {"story.md", "glossary.jsonl"}
+    assert found["story.md"].read_text(encoding="utf-8").endswith("Terara joins.")
+    assert translation_db.status(program, workspace)["lore"] == 2
+
+
+def test_a_damaged_lore_book_download_changes_nothing(tmp_path: Path):
+    program, workspace = tmp_path / "program", tmp_path / "workspace"
+    _write(program, [Entry("確定", "OK")], "2026.12.06.1")
+    get, _, files, _ = _remote_with_lore(tmp_path, [Entry("確定", "OK")], "2026.12.07.1")
+    files[translation_db.RAW + "lore/story.md"] = b"# Story\n\nsomething else"
+    with pytest.raises(DatabaseError, match="lore book"):
+        translation_db.update(program, workspace, get, log=lambda text: None)
+    assert translation_db.current(program, workspace).version == "2026.12.06.1"
+
+
+def test_a_source_can_be_a_repository_or_an_https_folder():
+    raw = "https://raw.githubusercontent.com/"
+    assert translation_db.source_url("") == translation_db.RAW
+    assert translation_db.source_url("ph1-st/ap-mod-launcher") == translation_db.RAW
+    assert translation_db.source_url("someone/fork") == raw + "someone/fork/main/translation/"
+    assert translation_db.source_url("someone/fork@dev") == raw + "someone/fork/dev/translation/"
+    assert (
+        translation_db.source_url("https://github.com/someone/fork/tree/next")
+        == raw + "someone/fork/next/translation/"
+    )
+    assert translation_db.source_url("https://example.org/db") == "https://example.org/db/"
+    for bad in ("http://example.org/db", "not a source", "ftp://x/y"):
+        with pytest.raises(DatabaseError):
+            translation_db.source_url(bad)
+
+
+def test_a_database_from_another_source_is_used_even_with_a_lower_version(tmp_path: Path):
+    program, workspace = tmp_path / "program", tmp_path / "workspace"
+    _write(program, [Entry("確定", "OK")], "2026.12.06.5")
+    fork = translation_db.source_url("someone/fork")
+    get, _, _, _ = _remote_with_lore(tmp_path, [Entry("確定", "Confirm")], "2026.1.1.1", fork)
+    result = translation_db.update(program, workspace, get, log=lambda text: None, source=fork)
+    assert result["updated"] and translation_db.origin(workspace) == fork
+    db = translation_db.load(program, workspace)
+    assert db.version == "2026.1.1.1" and db.english("確定") == "Confirm"
+    again = translation_db.update(program, workspace, get, log=lambda text: None, source=fork)
+    assert not again["updated"]  # the same source: only a newer version is downloaded
+    get, _, _, _ = _remote_with_lore(tmp_path, [Entry("確定", "OK!")], "2026.12.06.2")
+    back = translation_db.update(program, workspace, get, log=lambda text: None)
+    assert back["updated"]  # back to ph1st's: downloaded although older than the shipped one
+    assert translation_db.origin(workspace) == translation_db.RAW
+    assert translation_db.current(program, workspace).version == "2026.12.06.5"  # newest wins
+
+
 def test_a_newer_schema_waits_for_a_newer_launcher(tmp_path: Path):
     def get(url, limit):
         return json.dumps({"schema": translation_db.SCHEMA + 1, "version": "2030.1.1.1"}).encode()

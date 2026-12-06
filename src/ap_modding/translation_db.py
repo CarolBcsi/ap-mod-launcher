@@ -16,10 +16,21 @@ newer one is downloaded into workspace/translation/, and the higher version is u
     "<where>/<key>" (the menu entry 閉じる that means "Off": {"menu/<key>": "Off"});
   - "note": optional, e.g. which line a translation was taken from.
 - manifest.json: schema, version, the game content it was made for, the number of entries,
-  and the size and SHA-256 of english.jsonl.
+  and the size and SHA-256 of english.jsonl and of each file of the lore book.
+- lore/: the lore book, the translation's context, made by reading the game's whole
+  Japanese text: story.md, characters.md, world.md and style.md (what a translation model
+  reads before it translates), glossary.jsonl (every name: "jp", "en", "type", "about") and
+  scenes.jsonl (the story scene by scene: "kind", "title", "summary"). It comes with the
+  database and changes with it (translators.py adds to it on this PC).
 
 workspace/translation/local.jsonl, in the same format, holds lines translated on this PC
 (step 2 of docs/TRANSLATION_PLAN.md). They fill gaps: the database wins.
+
+The database comes from ph1st's repository unless the player chooses another source
+(Settings > Translation): another GitHub repository with the same translation/ folder, or
+any HTTPS folder with these files. A copy downloaded from another source is used even when
+its version is lower than the shipped one (workspace/translation/origin.json says where it
+came from).
 """
 
 from __future__ import annotations
@@ -45,11 +56,17 @@ PROGRAM_DIR = Path("translation")  # shipped with the launcher
 WORKSPACE_DIR = Path("workspace/translation")  # newer downloads, local lines, caches
 REPOSITORY = "ph1-st/ap-mod-launcher"
 RAW = f"https://raw.githubusercontent.com/{REPOSITORY}/main/translation/"
+ORIGIN = "origin.json"  # where the downloaded copy came from
+LORE_DIR = "lore"
+LORE_BOOK = ("style.md", "characters.md", "world.md", "story.md")  # in the order read
+LORE_FILES = LORE_BOOK + ("glossary.jsonl", "scenes.jsonl")
 STATUSES = ("reviewed", "official", "machine", "skip")
 PLACES = ("game", "menu", "startup", "sdk")
 MAX_MANIFEST = 64 * 1024
 MAX_DATA = 128 * 1024 * 1024
+MAX_LORE = 32 * 1024 * 1024  # one file of the lore book
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_REPO = re.compile(r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:@([A-Za-z0-9_./-]+))?")
 
 
 class DatabaseError(RuntimeError):
@@ -158,11 +175,12 @@ def dump(entries: Iterable[Entry]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
 
 
-def manifest_for(data: bytes, version: str, game: str) -> dict:
-    """The manifest of an english.jsonl (`game`: the game content it was made for)."""
+def manifest_for(data: bytes, version: str, game: str, folder: Path | None = None) -> dict:
+    """The manifest of an english.jsonl (`game`: the game content it was made for), with
+    the lore book's files that `folder`/lore holds."""
     entries = parse(data)
     counts = Counter(entry.status for entry in entries.values())
-    return {
+    manifest = {
         "schema": SCHEMA,
         "version": version,
         "game": game,
@@ -171,6 +189,34 @@ def manifest_for(data: bytes, version: str, game: str) -> dict:
         "sha256": sha256(data),
         "entries": len(entries),
         "status": {status: counts[status] for status in STATUSES if counts[status]},
+    }
+    if folder is not None:
+        lore = {}
+        for name in LORE_FILES:
+            path = Path(folder) / LORE_DIR / name
+            if path.is_file():
+                blob = path.read_bytes()
+                lore[name] = {"size": len(blob), "sha256": sha256(blob)}
+        if lore:
+            manifest["lore"] = lore
+    return manifest
+
+
+def valid_lore(manifest: dict) -> dict:
+    """The lore book's files a manifest lists, {name: {"size", "sha256"}} (only known names
+    with a sane size and digest; a manifest without a lore book lists none)."""
+    lore = manifest.get("lore")
+    if not isinstance(lore, dict):
+        return {}
+    return {
+        name: info
+        for name, info in lore.items()
+        if name in LORE_FILES
+        and isinstance(info, dict)
+        and isinstance(info.get("size"), int)
+        and 0 < info["size"] <= MAX_LORE
+        and isinstance(info.get("sha256"), str)
+        and bool(_DIGEST.fullmatch(info["sha256"]))
     }
 
 
@@ -190,12 +236,13 @@ def valid_manifest(manifest) -> bool:
 
 
 def write(folder: Path, entries: Iterable[Entry], version: str, game: str) -> dict:
-    """Write english.jsonl and its manifest (manifest last: a half-written copy is not
-    used, read_copy checks the size)."""
+    """Write english.jsonl and its manifest, which also lists the lore book in
+    `folder`/lore (manifest last: a half-written copy is not used, read_copy checks the
+    size)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     data = dump(entries)
-    manifest = manifest_for(data, version, game)
+    manifest = manifest_for(data, version, game, folder)
     _write_atomic(folder / DATA, data)
     _write_atomic(folder / MANIFEST, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     return manifest
@@ -231,6 +278,18 @@ class Copy:
     def data(self) -> Path:
         return self.folder / DATA
 
+    def lore_files(self) -> dict[str, Path]:
+        """The lore book's files of this copy that are there whole (size as listed)."""
+        found = {}
+        for name, info in valid_lore(self.manifest).items():
+            path = self.folder / LORE_DIR / name
+            try:
+                if path.stat().st_size == info["size"]:
+                    found[name] = path
+            except OSError:
+                continue
+        return found
+
 
 def read_copy(folder: Path, source: str) -> Copy | None:
     """The copy in `folder`, if its manifest is readable and the file has its size (the
@@ -246,15 +305,67 @@ def read_copy(folder: Path, source: str) -> Copy | None:
 
 
 def current(program: Path = PROGRAM_DIR, workspace: Path = WORKSPACE_DIR) -> Copy | None:
-    """The newest complete copy (the shipped one when both have the same version)."""
-    copies = [
-        c
-        for c in (read_copy(program, "program"), read_copy(workspace, "downloaded"))
-        if c is not None
-    ]
+    """The newest complete copy (the shipped one when both have the same version); a copy
+    downloaded from a source the player chose instead of ph1st's is used in any case."""
+    shipped = read_copy(program, "program")
+    downloaded = read_copy(workspace, "downloaded")
+    if downloaded is not None and origin(workspace) != RAW:
+        return downloaded
+    copies = [c for c in (shipped, downloaded) if c is not None]
     if not copies:
         return None
     return max(copies, key=lambda c: (c.key, c.source == "program"))
+
+
+def lore_files(program: Path = PROGRAM_DIR, workspace: Path = WORKSPACE_DIR) -> dict[str, Path]:
+    """The lore book of the copy in use; the other copy's if that one has none (a source
+    that publishes only lines still gets the shipped lore book)."""
+    copy = current(program, workspace)
+    if copy is None:
+        return {}
+    found = copy.lore_files()
+    if found:
+        return found
+    other = (
+        read_copy(workspace, "downloaded")
+        if copy.source == "program"
+        else read_copy(program, "program")
+    )
+    return other.lore_files() if other is not None else {}
+
+
+def source_url(text: str = "") -> str:
+    """The folder a database is downloaded from: ph1st's (empty), a GitHub repository
+    ("owner/repo", "owner/repo@branch" or its github.com address) whose translation/ folder
+    has it, or any https:// folder with manifest.json in it."""
+    text = (text or "").strip()
+    if not text:
+        return RAW
+    github = re.fullmatch(
+        r"https://github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?(?:/tree/([^\s]+?))?/?", text
+    )
+    if github:
+        owner, repo, branch = github.groups()
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch or 'main'}/translation/"
+    if text.lower().startswith("https://"):
+        return text if text.endswith("/") else text + "/"
+    short = _REPO.fullmatch(text)
+    if short and not text.lower().startswith("http"):
+        owner, repo, branch = short.groups()
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch or 'main'}/translation/"
+    raise DatabaseError(
+        "The source must be a GitHub repository (owner/name) or an https:// address."
+    )
+
+
+def origin(workspace: Path = WORKSPACE_DIR) -> str:
+    """Where the downloaded copy came from (ph1st's repository unless the player chose
+    another source)."""
+    try:
+        found = json.loads((Path(workspace) / ORIGIN).read_text(encoding="utf-8"))["source"]
+        return found if isinstance(found, str) and found.startswith("https://") else RAW
+    except (OSError, ValueError, KeyError, TypeError):
+        return RAW
 
 
 def local_path(workspace: Path = WORKSPACE_DIR) -> Path:
@@ -366,14 +477,21 @@ def update(
     workspace: Path = WORKSPACE_DIR,
     get: Callable[[str, int], bytes] = fetch,
     log=print,
+    source: str = "",
 ) -> dict:
-    """Download the repository's translation if it is newer than the newest copy here.
-    Nothing changes unless the whole file arrived and matches its manifest."""
+    """Download the source's translation (ph1st's unless another is given) with its lore
+    book if it is newer than the newest copy here, or in any case when the copy here came
+    from another source. Nothing changes unless every file arrived and matches the manifest."""
+    source = source_url(source)
+    workspace = Path(workspace)
     have = current(program, workspace)
+    switched = origin(workspace) != source and (
+        source != RAW or read_copy(workspace, "downloaded") is not None
+    )
     try:
-        remote = json.loads(get(RAW + MANIFEST, MAX_MANIFEST).decode("utf-8"))
+        remote = json.loads(get(source + MANIFEST, MAX_MANIFEST).decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
-        raise DatabaseError("The translation's manifest on GitHub is unreadable.") from exc
+        raise DatabaseError("The translation's manifest is unreadable.") from exc
     if isinstance(remote, dict) and isinstance(remote.get("schema"), int):
         if remote["schema"] > SCHEMA:
             return {
@@ -382,30 +500,49 @@ def update(
                 "message": "A newer translation is out; it needs a newer launcher.",
             }
     if not valid_manifest(remote):
-        raise DatabaseError("The translation's manifest on GitHub is unreadable.")
-    if have is not None and version_key(remote["version"]) <= have.key:
+        raise DatabaseError("The translation's manifest is unreadable.")
+    if have is not None and not switched and version_key(remote["version"]) <= have.key:
         return {
             "updated": False,
             "version": have.version,
             "message": f"The translation is up to date ({have.version}).",
         }
     log(f"Downloading translation {remote['version']} ...")
-    data = get(RAW + remote["file"], remote["size"])
+    data = get(source + remote["file"], remote["size"])
     if len(data) != remote["size"] or sha256(data) != remote["sha256"]:
         raise DatabaseError(
-            "The downloaded translation does not match its manifest (GitHub may still be "
-            "publishing it); try again in a few minutes."
+            "The downloaded translation does not match its manifest (it may still be "
+            "being published); try again in a few minutes."
         )
     if len(parse(data)) != remote["entries"]:
         raise DatabaseError("The downloaded translation is incomplete; try again later.")
-    workspace = Path(workspace)
+    lore = {}
+    for name, info in valid_lore(remote).items():
+        blob = get(source + LORE_DIR + "/" + name, info["size"])
+        if len(blob) != info["size"] or sha256(blob) != info["sha256"]:
+            raise DatabaseError(
+                "The downloaded lore book does not match its manifest; try again in a few minutes."
+            )
+        lore[name] = blob
     workspace.mkdir(parents=True, exist_ok=True)
+    folder = workspace / LORE_DIR
+    if lore:
+        folder.mkdir(exist_ok=True)
+    for name in LORE_FILES:  # the copy's lore book is exactly the manifest's
+        if name in lore:
+            _write_atomic(folder / name, lore[name])
+        else:
+            (folder / name).unlink(missing_ok=True)
     _write_atomic(workspace / DATA, data)
     _write_atomic(workspace / MANIFEST, (json.dumps(remote, indent=2) + "\n").encode("utf-8"))
+    _write_atomic(workspace / ORIGIN, (json.dumps({"source": source}) + "\n").encode("utf-8"))
+    book = " with its lore book" if lore else ""
     return {
         "updated": True,
         "version": remote["version"],
-        "message": f"Translation {remote['version']} downloaded ({remote['entries']:,} lines).",
+        "message": (
+            f"Translation {remote['version']} downloaded ({remote['entries']:,} lines){book}."
+        ),
     }
 
 
@@ -413,13 +550,15 @@ def status(program: Path = PROGRAM_DIR, workspace: Path = WORKSPACE_DIR) -> dict
     """What Settings shows: the version in use, its line counts and where it came from."""
     copy = current(program, workspace)
     if copy is None:
-        return {"version": "", "entries": 0, "source": "", "status": {}}
+        return {"version": "", "entries": 0, "source": "", "status": {}, "lore": 0}
     return {
         "version": copy.version,
         "entries": copy.manifest["entries"],
         "source": copy.source,
         "status": copy.manifest.get("status", {}),
         "game": copy.manifest.get("game", ""),
+        "lore": len(copy.lore_files()),
+        "from": origin(workspace) if copy.source == "downloaded" else RAW,
     }
 
 

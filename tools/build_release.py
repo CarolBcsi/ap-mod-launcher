@@ -258,6 +258,13 @@ def validate_release(root: Path, version: str) -> None:
     listed = json.loads((root / "translation" / "manifest.json").read_text(encoding="utf-8"))
     if translation_db.sha256(shipped) != listed["sha256"]:
         raise RuntimeError("the release's translation does not match its SHA-256")
+    lore = translation_db.valid_lore(listed)
+    if set(lore) != set(translation_db.LORE_FILES):
+        raise RuntimeError("the release's translation lacks parts of its lore book")
+    for name, info in lore.items():
+        blob = (root / "translation" / "lore" / name).read_bytes()
+        if translation_db.sha256(blob) != info["sha256"]:
+            raise RuntimeError(f"the release's lore book does not match its manifest: {name}")
     manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
     if manifest.get("version") != version:
         raise RuntimeError("release manifest has the wrong version")
@@ -319,9 +326,11 @@ def build(version: str, blender: Path, dist: Path = REPO / "dist") -> Path:
     print("translation")
     # next to the program, not in the workspace (people copy their old workspace into a
     # new version); newer versions are downloaded into workspace/translation
-    (root / "translation").mkdir()
+    (root / "translation" / "lore").mkdir(parents=True)
     for file_name in ("english.jsonl", "manifest.json", "README.md"):
         shutil.copy2(REPO / "translation" / file_name, root / "translation" / file_name)
+    for lore_file in sorted((REPO / "translation" / "lore").glob("*")):  # the lore book
+        shutil.copy2(lore_file, root / "translation" / "lore" / lore_file.name)
     print("in-game English (dll/)")
     build_ingame(root / "english-dll")
 

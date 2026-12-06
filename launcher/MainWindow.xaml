@@ -255,7 +255,11 @@
               <Button x:Name="AllowFps" Content="Allow FPS" Margin="0,8,0,0" Padding="9,8"/>
               <TextBlock Text="Translation" Style="{StaticResource FieldLabel}"/>
               <TextBlock x:Name="TranslationText" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap"/>
-              <ToggleButton x:Name="TranslationAutoToggle" Style="{StaticResource Switch}" Margin="0,4,0,0" Content="Download new versions when the launcher starts" ToolTip="Reads the translation's version number from GitHub (ph1-st/ap-mod-launcher) and downloads a newer one; nothing about you is sent"/>
+              <ToggleButton x:Name="TranslationAutoToggle" Style="{StaticResource Switch}" Margin="0,4,0,0" Content="Download new versions when the launcher starts" ToolTip="Reads the translation's version number from its source and downloads a newer one with its lore book; nothing about you is sent"/>
+              <Grid x:Name="TranslationSourceRow" Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="Source" FontSize="11" Foreground="#C0CCD5" VerticalAlignment="Center"/>
+                <TextBox x:Name="TranslationSource" Grid.Column="1" AutomationProperties.Name="Translation source" ToolTip="Where the translation and its lore book come from. Empty: ph1st's (ph1-st/ap-mod-launcher on GitHub). Or another GitHub repository with the same translation folder (owner/name, or owner/name@branch), or any https:// folder with manifest.json in it. Press Check now to use it."/>
+              </Grid>
               <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <Button x:Name="CheckTranslation" Content="Check now" Margin="0,0,4,0" Padding="9,8"/>
                 <Button x:Name="ScanText" Grid.Column="1" Content="Scan game text" Margin="4,0,0,0" Padding="9,8" ToolTip="Reads every Japanese line of the game and lists the ones the translation does not have yet (about a minute; nothing is changed)"/>
@@ -264,7 +268,7 @@
               <TextBlock x:Name="ScanStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
               <Button x:Name="OpenScan" Content="Open the list of missing lines" Margin="0,6,0,0" Padding="9,8" Visibility="Collapsed"/>
               <TextBlock Text="Translator for missing lines" Style="{StaticResource FieldLabel}"/>
-              <TextBlock FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="Translates the lines a scan finds without English, on this PC only: they fill the translation's gaps until a new version has them. Claude and ChatGPT read the lines around each line, and the story too with a lore book in workspace\translation\context. Keys are stored encrypted for your Windows account."/>
+              <TextBlock FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="Translates the lines a scan finds without English, on this PC: they fill the translation's gaps until a new version has them. Claude, ChatGPT and local models work the way the translation was made: they first read the new lines into the lore book that comes with it (new names, story, characters, world), then translate every line with the lore book and the lines around it; a local model gets the parts its lines need. DeepL and Google translate line by line. Keys are stored encrypted for your Windows account."/>
               <ComboBox x:Name="TranslatorChoice" FontSize="12" Height="34" Margin="0,8,0,0" AutomationProperties.Name="Translator"/>
               <Grid x:Name="TranslatorModelRow" Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <TextBlock Text="Model" FontSize="11" Foreground="#C0CCD5" VerticalAlignment="Center"/>
@@ -283,7 +287,8 @@
                 <Button x:Name="TranslateMissing" Grid.Column="1" Content="Translate missing lines" Margin="4,0,0,0" Padding="9,8" ToolTip="Shows how many lines and, for Claude, about what it costs before anything is sent"/>
               </Grid>
               <TextBlock x:Name="TranslatorStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>
-              <ToggleButton x:Name="LiveToggle" Style="{StaticResource Switch}" Margin="0,8,0,0" Content="Live translation while I play (In-game)" ToolTip="With the In-game English: text the translation lacks is sent to the translator above while you play, and shows in English the next time the game shows it. It uses your translator's key (Claude costs a little per line)."/>
+              <ToggleButton x:Name="LiveToggle" Style="{StaticResource Switch}" Margin="0,8,0,0" Content="Live translation while I play (In-game)" ToolTip="With the In-game English: text the translation lacks is sent to the translator above while you play, with the lore book. It uses your translator's key (Claude costs a little per line)."/>
+              <TextBlock FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Margin="0,4,0,0" Text="A live line shows in English the next time the game shows that text: open the menu, window or quest again. Dialogue is shown once, so live translation does not help there; for new story, use Scan game text and Translate missing lines."/>
               <TextBlock Text="In-game translation" Style="{StaticResource FieldLabel}"/>
               <TextBlock x:Name="PatchCredits" FontSize="11" Foreground="#93A6B3" TextWrapping="Wrap" Text="The launcher's in-game English: a fork of the Azur EN Patch by kowa-lski (GNU AGPLv3, source included)."/>
               <TextBlock x:Name="PatchStatus" FontSize="11" Foreground="#C0CCD5" TextWrapping="Wrap" Margin="0,6,0,0"/>

@@ -408,8 +408,11 @@ def live_session(
         return {"translated": 0, "failed": 0, "usd": 0.0, "message": "No translator chosen."}
     key = translators._key(settings)
     db = translation_db.load(program_translation, translation, log=lambda text: None)
-    names = translators.glossary(db)
-    book = translators.lore(translation) if provider in ("claude", "openai") else ""
+    if provider in ("claude", "openai"):  # the lore book, with what this PC added to it
+        book = translators.load_lore(program_translation, translation, db)
+        names = book.names
+    else:
+        book, names = "", translators.glossary(db)
     translate = translate or translators.translate_group
     by = (settings.get("model") or provider) if provider in ("claude", "openai") else provider
     live_path = Path(translation) / LIVE_LINES

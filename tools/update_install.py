@@ -30,8 +30,10 @@ def digest(path: Path) -> str:
 
 def safe_relative(value: str) -> Path:
     posix = PurePosixPath(value)
-    if posix.is_absolute() or not posix.parts or any(
-        part in ("", ".", "..") for part in posix.parts
+    if (
+        posix.is_absolute()
+        or not posix.parts
+        or any(part in ("", ".", "..") for part in posix.parts)
     ):
         raise ValueError(f"unsafe release path: {value!r}")
     if posix.parts[0].casefold() == "workspace":

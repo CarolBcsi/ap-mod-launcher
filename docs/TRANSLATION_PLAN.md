@@ -1,6 +1,7 @@
 # One English translation, owned by the launcher
 
-Status (December 2026): all four steps done for version 1.0.0 (not published yet).
+Status (December 2026): all four steps done; published in 1.0.0, the lore book and the
+two-step pipeline in the launcher with 1.0.1.
 
 ## Goal
 
@@ -10,9 +11,17 @@ Status (December 2026): all four steps done for version 1.0.0 (not published yet
   as today) or **in-game** (a DLL that replaces text while the game runs and translates
   lines that are not in the database).
 - The launcher downloads new database versions by itself, like launcher updates.
-- A scan finds lines in the game that the database does not have. With an API key,
-  Claude translates them, using a lore and glossary file. ph1st makes new database
-  versions this way after a game update.
+- The database comes with its lore book (`translation/lore/`): the global context it was
+  made with, written by reading all of the game's Japanese text (the whole story, every
+  character and how they speak, the world, every name). It is downloaded and updated with
+  the database, so every translator has the same clean context.
+- The pipeline, the same for the whole game and for an update: read the Japanese text into
+  the lore book, then translate it with the lore book. A scan finds the lines the database
+  does not have; a language model reads them into the lore book (new names, scenes,
+  characters, world), then translates them. ph1st makes new database versions this way
+  after a game update; anyone can, and send their lines and lore additions in.
+- The source is ph1st's repository by default; a launcher can be pointed at another one
+  (a fork, or after ph1st stops), so the translation can go on indefinitely.
 - kowa-lski's and CPDD's databases are no longer used.
 - Live translation works with any translator: a local model, an LLM API with the lore
   book, or Google Translate.
@@ -98,31 +107,37 @@ missing lines are about 182,000 characters.
     the window hands a key to the tools on their standard input, never as an argument;
   - "Translate missing lines": first the number of lines and characters, and for Claude
     about what it costs; nothing is sent before the player says yes.
-- Language models get each line with the lines around it, the database's English for every
-  name the lines use, and the lore book if `workspace/translation/context/` holds one
-  (`*.md`); they answer in JSON and mark developer labels `skip`. DeepL and Google get the
+- Language models first read the new lines into the lore book (`translators.read_new`:
+  new names with their English, the scenes they tell, new characters and world, kept in
+  `workspace/translation/lore-local.jsonl` until the database has those lines), then get
+  each line with the lines around it, the lore book (`translation/lore/`, cached), the
+  additions and the English of every name the lines use (with what it is); they answer in
+  JSON and mark developer labels `skip`. A model on the player's PC or network gets the
+  parts of the lore book its lines need (style guide, the characters they name, the
+  additions) and 20 lines per request. DeepL and Google get the
   text with tags, placeholders and line breaks masked, and the furigana on their own.
   Every answer is checked (english.fits, tags, no Japanese left); what passes goes to
   `workspace/translation/local.jsonl` (status `machine`), where it fills the database's
   gaps from the next Start.
 - The launcher's Python gets no new packages through a self-update, so the requests use
   the standard library (Anthropic's documented HTTP API, version 2026-10-21).
-- The lore book (on ph1st's PC, `lorebook/`, not published): Claude Opus 5.5 read the whole
-  Japanese text in the game's order (80,520 lines, 3.7M tokens, with the speaker of 20,743
-  dialogue lines from the game's dialogue table), on top of the translation bible written
-  from the Chinese version. It has characters (52 sections: identity, relationships,
-  Japanese speech markers and their English voice), the story chapter by chapter with the
-  character stories, side stories, events and quest lines, the world, a style guide, 994
-  scene summaries tied to line ranges and a glossary of 18,153 names. Copied into a
-  launcher's `workspace/translation/context/`, it is read by that launcher's Claude or
-  ChatGPT translations.
+- The lore book (`translation/lore/`, made with ph1st's tools in `lorebook/`): Claude Opus
+  5.5 read the whole Japanese text in the game's order (80,520 lines, 3.7M tokens, with the
+  speaker of 20,743 dialogue lines from the game's dialogue table). It has characters
+  (identity, relationships, Japanese speech markers and their English voice), the story
+  chapter by chapter with the character stories, side stories, events and quest lines, the
+  world, a style guide, 994 scene summaries and a glossary of 18,153 names. The published
+  book is written from this reading alone (`lorebook/tools/book.py --own`; a first version
+  also used the wiki project's bible, which comes from a private archive and is not
+  published).
 - With it, all 6,548 lines the database lacked were translated (2,307 lines, 4,241 developer
   labels marked skip) and the furigana of 313 lines made English; every line passed the
   checks. Version 2026.12.06.1 of the database has them (status `machine`), for review.
   Cost of the lore book and these passes: $24.52.
-- After a game update: scan, translate the missing lines (with the lore book), review,
-  `tools/merge_translation.py`, push. New characters and events can be added to the lore
-  book by reading the new lines the same way.
+- After a game update: scan, translate the missing lines (the launcher reads them into
+  the lore book first), review, `tools/merge_translation.py local.jsonl --lore
+  lore-local.jsonl --version ...` (the lines into the database, the readings into
+  `lore/`), push.
 
 ## Step 3: in-game mode with our DLL (done)
 
@@ -150,7 +165,9 @@ missing lines are about 182,000 characters.
   `workspace/translation/live.jsonl` and rewrites `ap-english-live-jp.bin`, which the DLL
   reads again within two seconds. The DLL never goes online and no key enters the game.
 - A line is English the next time the game shows it: the DLL does not redraw text already
-  on screen (a label could have been destroyed meanwhile).
+  on screen (a label could have been destroyed meanwhile). The player opens the menu,
+  window or quest again to see it; dialogue, which the game shows once, stays Japanese, so
+  new story is translated beforehand (scan, Translate missing lines).
 - Live lines can be merged into the database like local lines
   (`tools/merge_translation.py workspace/translation/live.jsonl ...`).
 

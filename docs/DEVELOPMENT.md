@@ -130,9 +130,12 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1   # -> AP Mod Launch
   database in `translation\`, patched into the game files) or **In-game** (the same
   translation in our English DLL, loaded into the game, see below). **Remove skirts / tails
   on every edit**. Settings > Translation shows the database version, downloads newer
-  ones (at start and with **Check now**), has **Scan game text**, and a translator
-  (Claude, ChatGPT or a local model, DeepL, Google) with **Translate missing lines**
-  (`docs/TRANSLATION_PLAN.md`).
+  ones with their lore book (at start and with **Check now**; from ph1st's repository or
+  the **Source** the player sets: `translation_db.source_url`), has **Scan game text**,
+  and a translator (Claude, ChatGPT or a local model, DeepL, Google) with **Translate
+  missing lines**: a language model first reads the new lines into the lore book
+  (`translators.read_new`, kept in `workspace\translation\lore-local.jsonl`), then
+  translates them with it (`docs/TRANSLATION_PLAN.md`).
 - **Start** (or **Apply & Start** when the choice changed) patches the game files
   (with backup) and starts the game normally. Settings has **Restore original game
   files**, the folders, the log and the background picker.
@@ -186,7 +189,8 @@ is the launcher's translation database, not a table built into it:
   the window runs `launcher_api live-translate` (`english_dll.live_session`) until the
   game closes. It translates what the DLL lists with the chosen translator, keeps it in
   `workspace\translation\live.jsonl` and rewrites the live catalog, which the DLL reads
-  again within two seconds; such a line is English the next time the game shows it.
+  again within two seconds; such a line is English the next time the game shows it (the
+  DLL does not redraw text on screen, so dialogue, shown once, stays Japanese).
 - The DLL supports one client revision (`dll\src\text_compatibility.zig`); a game update
   that changes the game's code needs its addresses updated (`dll\README.md`).
 - The game's anti-cheat (ACE) could detect an injected DLL; the In-game choice's tooltip
@@ -381,11 +385,13 @@ src/ap_modding/
   anim.py           AnimationClip decoding for motion previews
   modbuild.py       apply a mod to every detail level, stage patched packs
   patchset.py       combine changes from several sources into one install
-  translation_db.py the translation database (translation\ in the repository): format,
-                    the newest copy (shipped or downloaded), local lines, updates
+  translation_db.py the translation database (translation\ in the repository) and its
+                    lore book (lore\): format, the copy in use (shipped or downloaded,
+                    from ph1st's or another source), local lines, updates
   textscan.py       every Japanese line of the game, as the game stores it; coverage
-  translators.py    translators for missing lines (Claude, OpenAI-style, DeepL, Google),
-                    keys stored with DPAPI, checks, workspace\translation\local.jsonl
+  translators.py    translators for missing lines (Claude, OpenAI-style, DeepL, Google):
+                    the lore book and what this PC read into it, keys stored with DPAPI,
+                    checks, workspace\translation\local.jsonl and lore-local.jsonl
   english.py        English in the game files: game text, menu labels, start-up
                     messages, account screens (from the database)
   english_dll.py    the In-game English: our DLL (dll\) prepared with the translation,

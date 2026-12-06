@@ -32,15 +32,21 @@ preserved: prepared characters, edits, mods, presets, backgrounds and settings.
   - **Game files**: the launcher's translation database ([translation/](translation/),
     by acedus and phist_, with the game's own English for start-up messages and account
     screens) patched into the game text, menus, buttons, start-up messages, and account
-    and payment screens. The launcher downloads each new version of the database from
-    this repository by itself. **Scan game text** lists the lines it does not have yet,
-    and a translator of your choice (Claude, ChatGPT or a local model, DeepL, Google)
-    can fill them on your PC; keys are stored encrypted for your Windows account.
+    and payment screens. The database comes with the lore book it was made with (the
+    whole story, every character and how they speak, the world, every name), and the
+    launcher downloads each new version of both from this repository by itself, or from
+    another source you choose. **Scan game text** lists the lines it does not have yet,
+    and a translator of your choice fills them on your PC: Claude, ChatGPT or a local
+    model first read the new lines into the lore book, then translate them with it (the
+    way the database was made); DeepL and Google translate line by line. Keys are stored
+    encrypted for your Windows account. Your new lines and lore can be sent in here, so
+    every launcher gets them.
   - **In-game**: the same translation in the launcher's own English DLL ([dll/](dll/), a
     fork of the [Azur EN Patch by kowa-lski](https://gitlab.com/kowa-lski/azur-en-patch)),
     loaded into the game while it runs; the game files stay original. It also covers
     text the game puts together itself, and with **live translation** it sends lines
-    the translation lacks to your translator while you play, which then show in English.
+    the translation lacks to your translator while you play; such a line shows in English
+    the next time the game shows it (so not for dialogue, which is shown once).
     The launcher starts the game as administrator, as the official launcher does
     (Windows asks once per start), and loads the DLL (DLL injection, as XXMI mods are
     loaded). Anti-cheat software may detect a DLL loaded into the game; use it at your

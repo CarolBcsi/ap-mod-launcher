@@ -75,6 +75,10 @@ def test_update_rejects_a_manifest_that_targets_workspace(tmp_path: Path):
 def test_release_manifest_excludes_workspace_and_release_validation_rejects_leaks(
     tmp_path: Path,
 ):
+    lore = tmp_path / "translation" / "lore"
+    lore.mkdir(parents=True)
+    for name in translation_db.LORE_FILES:  # the lore book comes with the translation
+        (lore / name).write_text(f"lore: {name}", encoding="utf-8")
     translation_db.write(tmp_path / "translation", [Entry("確定", "OK")], "2026.12.05.1", "1")
     required = {
         "AP Mod Launcher.exe": b"exe",

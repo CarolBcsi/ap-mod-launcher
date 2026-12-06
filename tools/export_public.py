@@ -51,6 +51,7 @@ INCLUDE = (
     "translation/README.md",
     "translation/english.jsonl",
     "translation/manifest.json",
+    "translation/lore/*",
     "tests/*.py",
     "dll/build.zig",
     "dll/build.zig.zon",

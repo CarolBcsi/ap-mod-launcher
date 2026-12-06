@@ -15,7 +15,8 @@ line (or `FAIL <message>` and exit code 1), so any front end can drive it:
   python -m ap_modding.launcher_api live-translate   # while the game runs (english_dll.py)
   python -m ap_modding.launcher_api update-check     # is a newer launcher out?
   python -m ap_modding.launcher_api update-prepare   # download and check it (selfupdate.py)
-  python -m ap_modding.launcher_api translation-update  # newer translation on GitHub?
+  python -m ap_modding.launcher_api translation-update [--source owner/repo]
+                                                      # a newer translation and lore book?
   python -m ap_modding.launcher_api translation-scan    # game lines the translation misses
   python -m ap_modding.launcher_api translator-save --provider claude [--model M] [--url U]
                                                       # (the key on stdin; translators.py)
@@ -823,6 +824,7 @@ def main(argv=None) -> int:
     parser.add_argument("--model", default="")
     parser.add_argument("--url", default="")
     parser.add_argument("--clear-key", action="store_true")
+    parser.add_argument("--source", default="", help="where the translation comes from")
     args = parser.parse_args(argv)
 
     for stream in (sys.stdout, sys.stderr):
@@ -861,7 +863,7 @@ def main(argv=None) -> int:
         if args.command == "translation-update":  # no game needed
             from ap_modding import translation_db
 
-            checked = translation_db.update(log=log)
+            checked = translation_db.update(log=log, source=args.source)
             print("RESULT " + json.dumps({**checked, **translation_db.status()}), flush=True)
             return 0
         if args.command in ("update-check", "update-prepare"):  # no game needed
