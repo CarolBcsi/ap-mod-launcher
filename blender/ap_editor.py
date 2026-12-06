@@ -181,10 +181,13 @@ class AP_PT_editor_shape(EditorPanel, bpy.types.Panel):
             if group == "Clothes":
                 continue
             col = self.layout.column(align=True)
-            col.label(text=group)
+            header = col.row()
+            header.label(text=group)
             if group == "Chest" and not capabilities["chest_shape"]:
                 col.label(text="Chest shaping is unavailable for this outfit", icon="INFO")
                 continue
+            reset = header.operator("ap.reset_group", text="", icon="LOOP_BACK", emboss=False)
+            reset.group = group  # this section's sliders back to the original body
             for key, spec in tools.SLIDERS.items():
                 if spec[4] == group and tools.slider_shown(key, capabilities):
                     tools.draw_slider(col, scene, key)
@@ -200,7 +203,10 @@ class AP_PT_editor_clothes(EditorPanel, bpy.types.Panel):
         col = self.layout.column(align=True)
         if capabilities["skirt"]:
             if capabilities["skirt_length"]:
-                col.prop(scene, "ap_skirt_length", text="Skirt length", slider=True)
+                row = col.row(align=True)
+                row.prop(scene, "ap_skirt_length", text="Skirt length", slider=True)
+                reset = row.operator("ap.reset_group", text="", icon="LOOP_BACK", emboss=False)
+                reset.group = "Clothes"
             col.prop(scene, "ap_remove_skirt", text="Remove skirt in the game")
             col.prop(scene, "ap_hide_skirt", text="Hide skirt here (to watch the body)")
         else:
