@@ -1,13 +1,20 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+from ap_modding import selection
 from ap_modding.catalog import BundleRef
 from ap_modding.installation import GameInstall
 from ap_modding.selection import (
+    _combine,
     _load_model_cache,
     _model_source_key,
+    _overlap_groups,
     _save_model_cache,
 )
+
+
+def _ref(n: int) -> BundleRef:
+    return BundleRef("buildin", "pack.r", n, 1)
 
 
 def test_model_cache_is_per_edit_and_invalidated_by_its_own_file(tmp_path: Path):
@@ -42,3 +49,71 @@ def test_model_cache_checks_the_original_game_bundle(tmp_path: Path):
 
     pack.write_bytes(b"xUPDATED!y")
     assert _load_model_cache(install, slot, "source-key") is None
+
+
+def test_overlap_groups_join_only_edits_sharing_a_bundle():
+    built = [
+        ("Maple", {_ref(1): b""}),
+        ("Player", {_ref(2): b"", _ref(3): b""}),
+        ("Terara", {_ref(4): b""}),
+        ("PlayerMaid", {_ref(3): b"", _ref(5): b""}),
+        ("Hat", {_ref(5): b""}),  # shares only with PlayerMaid: joins through it
+    ]
+    assert _overlap_groups(built) == [[0], [1, 3, 4], [2]]
+
+
+def test_combine_builds_together_only_the_overlapping_edits():
+    planned = [("Maple", "m"), ("Player", "p"), ("Terara", "t"), ("PlayerMaid", "pm")]
+    built = [
+        ("Maple", {_ref(1): b"maple"}),
+        ("Player", {_ref(2): b"player"}),
+        ("Terara", {_ref(4): b"terara"}),
+        ("PlayerMaid", {_ref(2): b"maid", _ref(5): b"maid"}),
+    ]
+    asked = []
+
+    def together(install, catalog, members, log):
+        asked.append([name for name, _ in members])
+        return {_ref(2): b"both", _ref(5): b"both"}
+
+    out = _combine(None, None, planned, built, log=lambda _: None, together=together)
+
+    assert asked == [["Player", "PlayerMaid"]]
+    assert out == {
+        _ref(1): b"maple",
+        _ref(2): b"both",
+        _ref(4): b"terara",
+        _ref(5): b"both",
+    }
+
+
+def test_edits_built_together_are_reused_until_one_changes(tmp_path: Path, monkeypatch):
+    install = GameInstall(tmp_path)
+    pack = install.data_dir / "StreamingAssets" / ".res" / "default_package" / "pack.r"
+    pack.parent.mkdir(parents=True)
+    pack.write_bytes(b"xORIGINALy")
+    folders = {}
+    for name in ("Player", "PlayerMaid"):
+        folders[name] = tmp_path / name
+        folders[name].mkdir()
+        (folders[name] / "mesh.npz").write_bytes(name.encode())
+    mod = {"parts": [], "edits": [{"file": "mesh.npz"}]}
+    planned = [(n, SimpleNamespace(dir=d, mod=mod)) for n, d in folders.items()]
+    builds = []
+
+    def build(install, catalog, members, log):
+        builds.append(len(builds))
+        return {BundleRef("buildin", "pack.r", 1, 8): b"rebuilt %d" % len(builds)}
+
+    monkeypatch.setattr(selection, "_build_together", build)
+    slot = lambda name: tmp_path / "cache" / name.replace(":", "")  # noqa: E731
+    monkeypatch.setattr(selection, "_cache_slot", slot)
+    quiet = lambda _: None  # noqa: E731
+
+    first = selection._build_together_cached(install, None, planned, quiet)
+    assert selection._build_together_cached(install, None, planned, quiet) == first
+    assert len(builds) == 1  # the second start reused it
+
+    (folders["PlayerMaid"] / "mesh.npz").write_bytes(b"changed")
+    selection._build_together_cached(install, None, planned, quiet)
+    assert len(builds) == 2

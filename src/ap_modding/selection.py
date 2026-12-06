@@ -190,10 +190,56 @@ def _build_one_cached(
     return bundles
 
 
+def _overlap_groups(built: list[tuple[str, dict]]) -> list[list[int]]:
+    """Edits that change the same game bundle, grouped (indices into `built`, in their
+    order; also through a third edit); an edit sharing nothing is a group of its own."""
+    parent = list(range(len(built)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    first: dict = {}  # bundle -> the first edit that changes it
+    for i, (_, bundles) in enumerate(built):
+        for ref in bundles:
+            if ref in first:
+                parent[root(i)] = root(first[ref])
+            else:
+                first[ref] = i
+    groups: dict[int, list[int]] = {}
+    for i in range(len(built)):
+        groups.setdefault(root(i), []).append(i)
+    return sorted(groups.values())
+
+
+def _build_together_cached(
+    install: GameInstall, catalog: Path, planned: list[tuple[str, ModBuilder]], log=print
+) -> dict[BundleRef, bytes]:
+    """Edits sharing game bundles, built together, then reused while none of them (nor
+    the original game bundles) changed."""
+    digest = hashlib.sha256(b"together\0")
+    for name, builder in planned:
+        digest.update(f"{name}\0{_model_source_key(builder)}\0".encode())
+    names = " + ".join(name for name, _ in planned)
+    slot = _cache_slot("together: " + names)
+    cached = _load_model_cache(install, slot, digest.hexdigest())
+    if cached is not None:
+        log(f"Reusing unchanged {names}, built together ({len(cached)} bundles).")
+        return cached
+    bundles = _build_together(install, catalog, planned, log)
+    try:  # Cache failure must never prevent a correct build/install.
+        _save_model_cache(install, slot, digest.hexdigest(), bundles)
+    except OSError as exc:
+        log(f"  Could not save build cache: {exc}")
+    return bundles
+
+
 def _build_together(
     install: GameInstall, catalog: Path, planned: list[tuple[str, ModBuilder]], log=print
 ) -> dict[BundleRef, bytes]:
-    """Exact old behavior for edits that modify objects in the same Unity bundle."""
+    """Edits that modify objects in the same Unity bundle, built on one loader."""
     loader = AssetLoader(install, catalog)
     builders = []
     for name, source in planned:
@@ -207,6 +253,32 @@ def _build_together(
         refs |= builder.save_trees()
     log(f"Re-encrypting {len(refs)} shared bundles ...")
     return rebuild_bundles(loader, refs)
+
+
+def _combine(
+    install: GameInstall,
+    catalog: Path,
+    planned: list[tuple[str, ModBuilder]],
+    built: list[tuple[str, dict]],
+    log=print,
+    together=_build_together_cached,
+) -> dict[BundleRef, bytes]:
+    """All rebuilt bundles of the selection. Edits sharing a game bundle are built
+    together; only those, so one overlap (e.g. two outfits of the player) does not build
+    every other edit again."""
+    out: dict[BundleRef, bytes] = {}
+    for group in _overlap_groups(built):
+        if len(group) == 1:
+            bundles = built[group[0]][1]
+        else:
+            members = [planned[i] for i in group]
+            log("Shared game bundles; building together: " + ", ".join(n for n, _ in members))
+            bundles = together(install, catalog, members, log)
+        if set(bundles) & set(out):  # cannot happen; if it does, the old way: all at once
+            log("Shared game bundles across groups; building all edits together")
+            return _build_together(install, catalog, planned, log)
+        out.update(bundles)
+    return out
 
 
 def build_selection(
@@ -249,17 +321,7 @@ def build_selection(
             (name, _build_one_cached(install, catalog, builder, name, log))
             for name, builder in planned
         ]
-        owners: dict[BundleRef, str] = {}
-        overlap = set()
-        for name, bundles in built:
-            overlap |= set(bundles) & set(owners)
-            owners.update({ref: name for ref in bundles})
-        if overlap:
-            names = sorted({owners[ref] for ref in overlap})
-            log("Shared game bundles detected; combining edits safely: " + ", ".join(names))
-            new_bundles = _build_together(install, catalog, planned, log)
-        else:
-            new_bundles = {ref: data for _, bundles in built for ref, data in bundles.items()}
+        new_bundles = _combine(install, catalog, planned, built, log)
         packs: dict = {}
         for ref, data in new_bundles.items():
             packs.setdefault(ref.file(install), {})[ref.offset] = data
