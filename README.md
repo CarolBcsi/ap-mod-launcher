@@ -51,6 +51,13 @@ preserved: prepared characters, edits, mods, presets, backgrounds and settings.
     (Windows asks once per start), and loads the DLL (DLL injection, as XXMI mods are
     loaded). Anti-cheat software may detect a DLL loaded into the game; use it at your
     own risk.
+- **Packs and groups**: a pack is a set of edits of its own (switch packs with the arrows
+  next to its name), for example a mild one and a strong one. A **group** gives many
+  characters of a pack the settings of one template edit (for example one group per body
+  type); later changes of the template reach the members without undoing their own tweaks.
+  **Change for all** sets a few chosen settings (say, chest damping) in many edits at
+  once, and the editor's **Apply to other edits** sends what you changed in one edit to
+  others. Start builds several edits at a time and only those that changed.
 - **Character Transparency**: one global switch keeps every character visible when the
   camera looks up, including characters not available in the editor.
 - **Performance overlay** (off by default): FPS, CPU/GPU load, and temperature in a
@@ -64,6 +71,8 @@ preserved: prepared characters, edits, mods, presets, backgrounds and settings.
    name the edit, and press **Save**.
 3. Enable the edits and options you want, then press **Start**. Keep the launcher open so
    it can restore the original files when the game closes.
+4. Optional: **New pack** copies the ticked edits into a pack of their own; **Groups**
+   and **Change for all** change many edits at once.
 
 Launcher-only updates do not rescan the game or rebuild the character library. A scan is
 required only after the installed game data changes.

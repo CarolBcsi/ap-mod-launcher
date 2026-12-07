@@ -34,6 +34,7 @@ BLENDER_SCRIPTS = (
     "open_character.py",
     "bake_walk.py",
     "apply_preset.py",
+    "edit_settings.py",
     "validate_character.py",
 )
 BLENDER_SKIP = ("blender.pdb",)  # debug symbols (blender.exe links every DLL: keep them)
@@ -62,6 +63,7 @@ RUNTIMES = ("python/", "blender/app/")  # not in the update zip (selfupdate.py)
 LAUNCHER_FILES = (  # the launcher's source ships with it (GNU AGPLv3, launcher/LICENSE)
     "App.cs",
     "Overlay.cs",
+    "Packs.cs",
     "MainWindow.xaml",
     "app.manifest",
     "build.ps1",

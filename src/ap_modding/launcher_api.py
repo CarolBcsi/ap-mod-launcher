@@ -114,19 +114,26 @@ def library_outfits(root: Path = Path("workspace/characters")) -> dict[str, tupl
     return out
 
 
-def state(install) -> dict:
+def state(install, pack_name: str = "") -> dict:
     from ap_modding import (
         english,
         english_dll,
         installer,
+        packs,
         selection,
         translation_db,
         translators,
     )
     from ap_modding.version import VERSION
 
+    try:
+        pack = packs.get(pack_name)
+    except (RuntimeError, ValueError):  # deleted meanwhile: the first pack
+        pack = packs.Pack(packs.DEFAULT)
     outfits = library_outfits()
-    mods = [mod_info(d, outfits) for d in selection.list_mods()]
+    mods = (
+        [mod_info(d, outfits) for d in selection.list_mods(pack.mods)] if pack.mods.is_dir() else []
+    )
     info = installer.status(install)
     installed = None
     if info is not None:
@@ -140,6 +147,8 @@ def state(install) -> dict:
         "version": VERSION,
         "game": str(install.root),
         "mods": mods,
+        "pack": packs.info(pack),
+        "packs": [p.name for p in packs.list_packs()],
         "installed": installed,
         "english": translation.enabled,
         "english_path": str(translation.path) if translation.path else "",
@@ -351,13 +360,16 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
     if not catalog_ready(install):  # the game was updated since the last start
         log("The game was updated: catching up first ...")
         setup(install, log)
-    from ap_modding import english, translation_db
+    from ap_modding import english, packs, translation_db
 
+    pack = packs.get(want.get("pack"))
     translation = english.resolve(install)
     if want.get("english") and not translation.enabled:
         log("English skipped: " + translation.reason)
         want = {**want, "english": False}
     want = {
+        # the pack, so the same edit names of two packs are not taken for the same build
+        **({"pack": pack.name} if not pack.default else {}),
         "mods": list(want.get("mods", [])),
         "english": bool(want.get("english")),
         "remove": [k for k in ("skirt", "tail", "fade") if k in want.get("remove", [])],
@@ -372,10 +384,10 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
     if info is not None and current == want and all(s == "patched" for _, s in info["state"]):
         log(f"Already applied: {info['mod']}")
     elif want["mods"] or want["english"] or "fade" in want["remove"]:  # fade: on its own too
-        by_name = {d.name: d for d in selection.list_mods()}
+        by_name = {d.name: d for d in selection.list_mods(pack.mods)}
         missing = [m for m in want["mods"] if m not in by_name]
         if missing:
-            raise RuntimeError("Edit not found in workspace\\mods: " + ", ".join(missing))
+            raise RuntimeError(f"Edit not found in the pack {pack.name}: " + ", ".join(missing))
         mod_dirs = [by_name[m] for m in want["mods"]]
         for mod_dir in mod_dirs:
             mod = json.loads((mod_dir / "mod.json").read_text(encoding="utf-8"))
@@ -399,6 +411,7 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
                 want["english"],
                 log=log,
                 remove=tuple(want["remove"]),
+                pack="" if pack.default else pack.name,
             )
             log("Patching the game files (the originals are kept) ...")
             plan = installer.install_mod(install, selection.DEFAULT_STAGING, replace=True)
@@ -682,16 +695,11 @@ def characters(install, log=print) -> dict:
     return {"characters": sort_character_entries(out)}
 
 
-EDITS = Path("workspace/edits")
-
-
-def _edit_motions(blend: Path) -> str:
+def _edit_motions(blend: Path, mods: Path = Path("workspace/mods")) -> str:
     """The game animations of a saved edit's character in this copy of the launcher (an
     edit moved from an older copy still points at that copy's folder)."""
-    from ap_modding.selection import DEFAULT_MODS
-
     outfits = library_outfits()
-    for manifest in DEFAULT_MODS.glob("*/mod.json"):
+    for manifest in mods.glob("*/mod.json"):
         mod = json.loads(manifest.read_text(encoding="utf-8"))
         if Path(mod.get("source_blend", "")).name != blend.name:
             continue
@@ -705,25 +713,28 @@ def _edit_motions(blend: Path) -> str:
     return ""
 
 
-def edit(install, cid: str = "", skin: str = "", file: str = "", log=print) -> dict:
+def edit(install, cid: str = "", skin: str = "", file: str = "", log=print, pack: str = "") -> dict:
     """Open a character outfit in the editor (blender/ap_editor.py).
 
     A new edit starts from a working copy of the prepared character (prepared from the game
     first if needed), so the library files stay as the game made them. `file` reopens a
-    saved edit."""
+    saved edit. pack: where a new edit goes (empty: My edits); a saved edit stays in the
+    pack its file is in."""
     import shutil
     import subprocess
 
-    from ap_modding import library
-    from ap_modding.selection import DEFAULT_MODS
+    from ap_modding import library, packs
 
+    chosen = packs.get(pack)
     motions = ""
     if file:
         blend = Path(file)
         if not blend.exists():
             raise RuntimeError(f"The edit file is missing: {blend}")
+        folder = blend.resolve().parent
+        chosen = next((p for p in packs.list_packs() if p.edits.resolve() == folder), chosen)
         name, title = blend.stem, blend.stem
-        motions = _edit_motions(blend)
+        motions = _edit_motions(blend, chosen.mods)
     else:
         listed = next(
             (c for c in characters(install)["characters"] if (c["id"], c["skin"]) == (cid, skin)),
@@ -747,16 +758,20 @@ def edit(install, cid: str = "", skin: str = "", file: str = "", log=print) -> d
             raise RuntimeError(f"The game has no model for outfit {skin} yet.")
         motions = str((base.parent / "motions").resolve())
         name = f"{slug}_{skin.split('_')[-1]}"
-        taken = {d.name for d in DEFAULT_MODS.glob("*")} | {f.stem for f in EDITS.glob("*.blend")}
+        taken = {d.name for d in chosen.mods.glob("*")} | {
+            f.stem for f in chosen.edits.glob("*.blend")
+        }
         number = 2
         while name in taken:
             name = f"{slug}_{skin.split('_')[-1]}_{number}"
             number += 1
-        work = EDITS / ".unsaved" / f"{name}.blend"
+        work = chosen.edits / ".unsaved" / f"{name}.blend"
         work.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(base, work)
         blend = work
         title = f"{character} · outfit {skin.split('_')[-1]}"
+    if not chosen.default:
+        title += f" · {chosen.name}"
     blender = library.find_blender()
     command = [
         str(blender),
@@ -771,9 +786,10 @@ def edit(install, cid: str = "", skin: str = "", file: str = "", log=print) -> d
         "--",
         "--name", name,
         "--title", title,
-        "--mods", str(DEFAULT_MODS.resolve()),
+        "--mods", str(chosen.mods.resolve()),
         "--presets", str(Path("workspace/presets").resolve()),
-        "--edits", str(EDITS.resolve()),
+        "--edits", str(chosen.edits.resolve()),
+        "--pack-file", str(chosen.file.resolve()),
     ]  # fmt: skip
     if motions:
         command += ["--motions", motions]
@@ -784,6 +800,79 @@ def edit(install, cid: str = "", skin: str = "", file: str = "", log=print) -> d
         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
     )
     return {"file": str(blend.resolve()), "name": name}
+
+
+PACK_COMMANDS = (
+    "pack-new",
+    "pack-delete",
+    "group-save",
+    "group-delete",
+    "group-update",
+    "change-all",
+)
+
+
+def _share_builds(source, names: list[str], log=print) -> None:
+    """Let a new pack's copies reuse the builds of the edits they were copied from (built
+    with the switches of the last Start), so its first Start does not build them again."""
+    from ap_modding import selection
+    from ap_modding.installation import GameInstall
+
+    try:
+        plan = json.loads((selection.DEFAULT_STAGING / "plan.json").read_text(encoding="utf-8"))
+        remove = tuple(plan.get("selection", {}).get("remove", []))
+    except (OSError, ValueError):
+        remove = ()
+    try:
+        selection.remember_contents(
+            GameInstall.discover(), [source.mods / n for n in names], remove
+        )
+    except Exception as exc:  # only a shortcut: the first Start builds what it has to
+        log(f"(The first Start of the pack builds its edits: {exc})")
+
+
+def pack_command(args, log=print) -> dict:
+    """Packs and their groups (src/ap_modding/packs.py). Every answer carries the packs and
+    the chosen pack's groups, so the window shows the new state at once."""
+    from ap_modding import packs
+
+    pack = args.pack
+    result: dict = {}
+    if args.command == "pack-new":
+        made = packs.create(args.name, args.copy_from, args.mods)
+        log(f"Pack {made.name} made with {len(args.mods)} edits.")
+        pack = made.name
+        if args.copy_from is not None and args.mods:
+            _share_builds(packs.get(args.copy_from), args.mods, log)
+    elif args.command == "pack-delete":
+        packs.delete(args.name)
+        log(f"Pack {args.name} deleted.")
+        pack = packs.DEFAULT
+    elif args.command == "group-save":
+        members = list(args.mods)
+        if args.add:
+            from ap_modding.installation import GameInstall
+
+            listed = {
+                f"{c['id']}/{c['skin']}": c
+                for c in characters(GameInstall.discover())["characters"]
+            }
+            wanted = [listed[a] for a in args.add if a in listed]
+            members += packs.add_characters(pack, wanted, log)
+        packs.save_group(pack, args.name, args.template, members)
+        result = packs.update_group(pack, args.name, log)
+    elif args.command == "group-delete":
+        packs.delete_group(pack, args.name)
+    elif args.command == "group-update":
+        result = packs.update_group(pack, args.name, log)
+    else:  # change-all: the settings come on stdin as one JSON line
+        line = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.readline()
+        result = packs.change_all(pack, args.mods, json.loads(line or "{}"), log)
+    return {
+        **result,
+        "pack": packs.info(packs.get(pack)),
+        "packs": [p.name for p in packs.list_packs()],
+    }
 
 
 def main(argv=None) -> int:
@@ -809,8 +898,20 @@ def main(argv=None) -> int:
             "translator-save",
             "translation-estimate",
             "translation-translate",
+            "pack-new",
+            "pack-delete",
+            "group-save",
+            "group-delete",
+            "group-update",
+            "change-all",
+            "settings-spec",
         ],
     )
+    parser.add_argument("--pack", default="", help="the pack (empty: My edits)")
+    parser.add_argument("--name", default="", help="a pack's or a group's name")
+    parser.add_argument("--copy-from", default=None, help="pack-new: copy edits of this pack")
+    parser.add_argument("--template", default="", help="group-save: the template edit")
+    parser.add_argument("--add", nargs="*", default=[], help="group-save: new id/skin members")
     parser.add_argument("--mods", nargs="*", default=[])
     english = parser.add_mutually_exclusive_group()
     english.add_argument("--english", action="store_true")
@@ -876,15 +977,24 @@ def main(argv=None) -> int:
                 result = selfupdate.prepare(REPO, VERSION, log)
             print("RESULT " + json.dumps(result), flush=True)
             return 0
+        if args.command == "settings-spec":  # what Change for all offers (no game needed)
+            from ap_modding import packs
+
+            print("RESULT " + json.dumps({"settings": packs.settings_spec()}), flush=True)
+            return 0
+        if args.command in PACK_COMMANDS:  # no game needed
+            print("RESULT " + json.dumps(pack_command(args, log)), flush=True)
+            return 0
         install = GameInstall.discover()
         if args.command == "state":
-            result = state(install)
+            result = state(install, args.pack)
         elif args.command == "apply":
             want = {
                 "mods": args.mods,
                 "english": args.english,
                 "english_dll": args.english_dll,
                 "remove": args.remove,
+                "pack": args.pack,
             }
             result = apply(install, want, args.launch, log)
         elif args.command == "restore":
@@ -902,7 +1012,7 @@ def main(argv=None) -> int:
         elif args.command == "live-translate":
             result = live_translate(install, log)
         elif args.command == "edit":
-            result = edit(install, args.id, args.skin, args.file, log)
+            result = edit(install, args.id, args.skin, args.file, log, pack=args.pack)
         else:
             result = export_art(install, log=log)
     except Exception as exc:  # the window shows the message

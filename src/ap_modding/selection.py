@@ -73,6 +73,64 @@ def _model_source_key(builder: ModBuilder) -> str:
     return digest.hexdigest()
 
 
+# mod.json fields that do not change what is built: the edit's name, when it was saved and
+# its .blend (two copies of an edit, e.g. in two packs, differ only there)
+NOT_BUILT = ("name", "created", "source_blend")
+
+
+def _content_key(builder) -> str:
+    """Like _model_source_key, without NOT_BUILT: the same for every copy of an edit."""
+    from types import SimpleNamespace
+
+    mod = {k: v for k, v in builder.mod.items() if k not in NOT_BUILT}
+    return _model_source_key(SimpleNamespace(dir=builder.dir, mod=mod))
+
+
+def _remember_content(slot: Path, content: str) -> None:
+    """Note the content key in a cache made before content keys (so copies find it)."""
+    meta_file = slot / "cache.json"
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if meta.get("content") == content:
+            return
+        meta["content"] = content
+        temporary = meta_file.with_suffix(".json.saving")
+        temporary.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        temporary.replace(meta_file)
+    except (OSError, ValueError):
+        pass  # only a shortcut for copies
+
+
+def _reuse(
+    install: GameInstall, slot: Path, source_key: str, content: str
+) -> tuple[dict | None, bool]:
+    """Bundles for this build from its own cache, else from a cache of the same content
+    (copied into its own). (bundles or None, whether copied)."""
+    cached = _load_model_cache(install, slot, source_key)
+    if cached is not None:
+        _remember_content(slot, content)
+        return cached, False
+    if slot.parent.is_dir():
+        for other in sorted(slot.parent.iterdir()):
+            if other == slot or other.name.endswith(".saving"):
+                continue
+            try:
+                meta = json.loads((other / "cache.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if meta.get("content") != content:
+                continue
+            bundles = _load_model_cache(install, other, meta.get("source", ""))
+            if bundles is None:
+                continue
+            try:
+                _save_model_cache(install, slot, source_key, bundles, content)
+            except OSError:
+                pass
+            return bundles, True
+    return None, False
+
+
 def _cache_slot(name: str, cache_root: Path = DEFAULT_MODEL_CACHE) -> Path:
     # Edit names may contain path punctuation; a digest also prevents case collisions.
     return Path(cache_root) / hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
@@ -118,9 +176,14 @@ def _load_model_cache(install: GameInstall, slot: Path, source_key: str) -> dict
 
 
 def _save_model_cache(
-    install: GameInstall, slot: Path, source_key: str, bundles: dict[BundleRef, bytes]
+    install: GameInstall,
+    slot: Path,
+    source_key: str,
+    bundles: dict[BundleRef, bytes],
+    content: str = "",
 ) -> None:
-    """Replace one edit's disposable cache only after its complete new copy is written."""
+    """Replace one edit's disposable cache only after its complete new copy is written.
+    content: its _content_key, so copies of the edit can use it too."""
     slot.parent.mkdir(parents=True, exist_ok=True)
     temporary = slot.with_name(slot.name + ".saving")
     if temporary.exists():
@@ -140,10 +203,10 @@ def _save_model_cache(
                 "original_sha256": _sha256(ref.read(install)),
             }
         )
-    (temporary / "cache.json").write_text(
-        json.dumps({"schema": 1, "source": source_key, "bundles": records}, indent=2),
-        encoding="utf-8",
-    )
+    meta = {"schema": 1, "source": source_key, "bundles": records}
+    if content:
+        meta["content"] = content
+    (temporary / "cache.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     if slot.exists():
         shutil.rmtree(slot)
     temporary.replace(slot)
@@ -167,13 +230,16 @@ def _build_one_cached(
     planned: ModBuilder,
     cache_name: str,
     log=print,
+    bundle_workers: int | None = None,
 ) -> dict[BundleRef, bytes]:
-    """Build one edit against originals, or reuse its validated encrypted bundles."""
-    source_key = _model_source_key(planned)
-    slot = _cache_slot(cache_name)
-    cached = _load_model_cache(install, slot, source_key)
+    """Build one edit against originals, or reuse its validated encrypted bundles.
+    bundle_workers: processes re-encrypting its bundles (None: as many as fit)."""
+    source_key, content = _model_source_key(planned), _content_key(planned)
+    slot = _cache_slot(_cache_name(cache_name, planned))
+    cached, copied = _reuse(install, slot, source_key, content)
     if cached is not None:
-        log(f"Reusing unchanged {cache_name} ({len(cached)} bundles).")
+        how = "the same build of" if copied else "unchanged"
+        log(f"Reusing {how} {cache_name} ({len(cached)} bundles).")
         return cached
     loader = AssetLoader(install, catalog)
     builder = ModBuilder(loader, planned.dir, copy.deepcopy(planned.mod))
@@ -182,9 +248,9 @@ def _build_one_cached(
     _log_report(builder, log)
     refs = builder.save_trees()
     log(f"Re-encrypting {len(refs)} bundles for {cache_name} ...")
-    bundles = rebuild_bundles(loader, refs)
+    bundles = rebuild_bundles(loader, refs, workers=bundle_workers)
     try:  # Cache failure must never prevent a correct build/install.
-        _save_model_cache(install, slot, source_key, bundles)
+        _save_model_cache(install, slot, source_key, bundles, content)
     except OSError as exc:
         log(f"  Could not save build cache: {exc}")
     return bundles
@@ -214,23 +280,69 @@ def _overlap_groups(built: list[tuple[str, dict]]) -> list[list[int]]:
     return sorted(groups.values())
 
 
+def _together_keys(planned: list[tuple[str, ModBuilder]]) -> tuple[Path, str, str]:
+    """The cache of edits built together: its folder, source key and content key."""
+    digest = hashlib.sha256(b"together\0")
+    content = hashlib.sha256(b"together\0")  # the same for copies (another pack)
+    for name, builder in planned:
+        digest.update(f"{name}\0{_model_source_key(builder)}\0".encode())
+        content.update(f"{_content_key(builder)}\0".encode())
+    slot = _cache_slot("together: " + " + ".join(_cache_name(n, b) for n, b in planned))
+    return slot, digest.hexdigest(), content.hexdigest()
+
+
+def remember_contents(
+    install: GameInstall, mod_dirs: list[Path], remove: tuple = (), catalog: Path = DEFAULT_CATALOG
+) -> int:
+    """Note the content key in the caches of these edits (and of those built together), so
+    their copies (a new pack) reuse the builds at once; caches made before content keys
+    get it only when used otherwise. remove: the switches they were built with. Returns
+    how many caches it noted."""
+    loader = AssetLoader(install, catalog)
+    planned = _plan(loader, mod_dirs, tuple(r for r in remove if r != "fade"), lambda _: None)
+    noted, refs = 0, []
+    for name, builder in planned:
+        slot = _cache_slot(_cache_name(name, builder))
+        try:
+            meta = json.loads((slot / "cache.json").read_text(encoding="utf-8"))
+            built = {_record_ref(b["ref"]): b"" for b in meta.get("bundles", [])}
+        except (OSError, ValueError, KeyError):
+            meta, built = {}, {}
+        if meta.get("source") != _model_source_key(builder):
+            refs.append((name, {}))
+            continue
+        _remember_content(slot, _content_key(builder))
+        noted += 1
+        refs.append((name, built))
+    for group in _overlap_groups(refs):
+        if len(group) < 2:
+            continue
+        slot, digest, content = _together_keys([planned[i] for i in group])
+        try:
+            meta = json.loads((slot / "cache.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if meta.get("source") == digest:
+            _remember_content(slot, content)
+            noted += 1
+    return noted
+
+
 def _build_together_cached(
     install: GameInstall, catalog: Path, planned: list[tuple[str, ModBuilder]], log=print
 ) -> dict[BundleRef, bytes]:
     """Edits sharing game bundles, built together, then reused while none of them (nor
     the original game bundles) changed."""
-    digest = hashlib.sha256(b"together\0")
-    for name, builder in planned:
-        digest.update(f"{name}\0{_model_source_key(builder)}\0".encode())
+    slot, digest, content = _together_keys(planned)
     names = " + ".join(name for name, _ in planned)
-    slot = _cache_slot("together: " + names)
-    cached = _load_model_cache(install, slot, digest.hexdigest())
+    cached, copied = _reuse(install, slot, digest, content)
     if cached is not None:
-        log(f"Reusing unchanged {names}, built together ({len(cached)} bundles).")
+        how = "the same build of" if copied else "unchanged"
+        log(f"Reusing {how} {names}, built together ({len(cached)} bundles).")
         return cached
     bundles = _build_together(install, catalog, planned, log)
     try:  # Cache failure must never prevent a correct build/install.
-        _save_model_cache(install, slot, digest.hexdigest(), bundles)
+        _save_model_cache(install, slot, digest, bundles, content)
     except OSError as exc:
         log(f"  Could not save build cache: {exc}")
     return bundles
@@ -281,23 +393,11 @@ def _combine(
     return out
 
 
-def build_selection(
-    install: GameInstall,
-    mod_dirs: list[Path],
-    english: bool,
-    staging: Path = DEFAULT_STAGING,
-    catalog: Path = DEFAULT_CATALOG,
-    log=print,
-    remove: tuple = (),
-    translation: tuple[Path, Path] = (translation_db.PROGRAM_DIR, translation_db.WORKSPACE_DIR),
-) -> dict:
-    """remove: "skirt" and/or "tail" to take them off every mod in this selection, "fade"
-    to keep every character visible when the camera looks up from below. translation: the
-    shipped and the downloaded translation folders (the newer copy is used)."""
-    loader = AssetLoader(install, catalog)
-    patch = PatchSet(install)
+def _plan(loader, mod_dirs: list[Path], remove: tuple, log=print) -> list[tuple[str, ModBuilder]]:
+    """The effective edits of a selection, in order (shared parts resolved, global switches
+    applied). The parallel workers plan the same way, so their cache keys match."""
     planned: list[tuple[str, ModBuilder]] = []
-    parts_owner = {}
+    parts_owner: dict = {}
     for mod_dir in mod_dirs:
         builder = ModBuilder(loader, mod_dir)
         # Character Transparency is the launcher's one switch (below), never set per edit
@@ -316,7 +416,151 @@ def build_selection(
             {"name": "no transparency", "parts": [], "edits": [], "remove_fade": True},
         )
         planned.append(("global transparency settings", everyone))
+    return planned
+
+
+def _cache_name(name: str, builder) -> str:
+    """Which cache an edit uses: an edit in workspace/mods by its name (as always); an edit
+    elsewhere (a pack's own copy) by its folder, so the same character in two packs keeps
+    two caches."""
+    folder = getattr(builder, "dir", None)
+    if folder is None or not (Path(folder) / "mod.json").exists():
+        return name  # not an edit folder (the transparency switch has Path("."))
+    folder = Path(folder).resolve()
+    if folder.parent == DEFAULT_MODS.resolve():
+        return name
+    return folder.as_posix()
+
+
+def build_workers(wanted: int | None = None) -> int:
+    """Edits built at once: each build takes one core and up to ~1.5 GB of memory."""
+    if wanted:
+        return max(1, wanted)
+    import os
+
+    cores = max(1, (os.cpu_count() or 2) // 2)
+    free_gb = 8.0
+    try:
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = Status()
+        status.dwLength = ctypes.sizeof(Status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            free_gb = status.ullAvailPhys / 2**30
+    except (AttributeError, OSError):  # not Windows: assume enough
+        pass
+    return max(1, min(6, cores, int((free_gb - 1.0) / 1.5)))
+
+
+def _build_worker(job: tuple) -> tuple[str, list[str]]:
+    """Worker process: plan the selection exactly as build_selection does, build edit
+    number `index` into its cache. The main process then reuses it."""
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    root, catalog, mod_dirs, remove, index, cwd = job
+    import os
+
+    os.chdir(cwd)  # workspace paths are relative to the launcher folder
+    lines: list[str] = []
+    name = f"edit {index + 1}"
+    try:
+        install = GameInstall(Path(root))
+        planned = _plan(AssetLoader(install, Path(catalog)), mod_dirs, remove, lambda _: None)
+        name, builder = planned[index]
+        # several edits run at once: each re-encrypts with 2 processes, not one per core
+        _build_one_cached(install, Path(catalog), builder, name, lines.append, bundle_workers=2)
+    except Exception as exc:  # the main process builds it again, one by one
+        lines.append(f"could not build {name} here ({exc}); building it afterwards")
+    return name, lines
+
+
+def _build_missing_in_parallel(
+    install: GameInstall,
+    catalog: Path,
+    mod_dirs: list[Path],
+    remove: tuple,
+    planned: list[tuple[str, ModBuilder]],
+    log=print,
+    workers: int | None = None,
+) -> None:
+    """Build the edits without a valid cache several at a time (each in its own process).
+    Anything that fails here is simply built afterwards in the usual one-by-one pass."""
+    missing = [
+        i
+        for i, (name, builder) in enumerate(planned)
+        if _reuse(
+            install,
+            _cache_slot(_cache_name(name, builder)),
+            _model_source_key(builder),
+            _content_key(builder),
+        )[0]
+        is None
+    ]
+    workers = min(build_workers(workers), len(missing))
+    if workers < 2:
+        return
+    import multiprocessing
+    import os
+    import sys
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    windowless = Path(sys.executable).with_name("pythonw.exe")
+    if windowless.exists() and sys.prefix == sys.base_prefix:  # no console window per worker
+        multiprocessing.set_executable(str(windowless))
+    log(f"Building {len(missing)} edits, {workers} at a time ...")
+    cwd = os.getcwd()
+    jobs = [
+        (str(install.root), str(Path(catalog).resolve()), mod_dirs, tuple(remove), i, cwd)
+        for i in missing
+    ]
+    with ProcessPoolExecutor(workers) as pool:
+        futures = [pool.submit(_build_worker, job) for job in jobs]
+        for done, future in enumerate(as_completed(futures), 1):
+            try:
+                name, lines = future.result()
+            except Exception as exc:  # a worker died: that edit is built afterwards
+                name, lines = None, [f"a build process stopped ({exc}); building it afterwards"]
+            for line in lines:
+                if not line.startswith(("Building ", "Re-encrypting ", "  ")):
+                    log("  " + line)
+            log(f"Edits built: {done} of {len(missing)}" + (f" ({name})" if name else ""))
+
+
+def build_selection(
+    install: GameInstall,
+    mod_dirs: list[Path],
+    english: bool,
+    staging: Path = DEFAULT_STAGING,
+    catalog: Path = DEFAULT_CATALOG,
+    log=print,
+    remove: tuple = (),
+    translation: tuple[Path, Path] = (translation_db.PROGRAM_DIR, translation_db.WORKSPACE_DIR),
+    workers: int | None = None,
+    pack: str = "",
+) -> dict:
+    """remove: "skirt" and/or "tail" to take them off every mod in this selection, "fade"
+    to keep every character visible when the camera looks up from below. translation: the
+    shipped and the downloaded translation folders (the newer copy is used). workers: how
+    many edits are built at once (None: as many as this PC manages, 1: one by one)."""
+    loader = AssetLoader(install, catalog)
+    patch = PatchSet(install)
+    planned = _plan(loader, mod_dirs, remove, log)
     if planned:
+        _build_missing_in_parallel(install, catalog, mod_dirs, remove, planned, log, workers)
         built = [
             (name, _build_one_cached(install, catalog, builder, name, log))
             for name, builder in planned
@@ -347,6 +591,8 @@ def build_selection(
         "builder": BUILDER,
         "translation": used,  # the translation version (a new one means building again)
     }
+    if pack:  # a pack's edits (My edits: none, as before packs)
+        selection["pack"] = pack
     plan = patch.stage(staging, selection)
     log(f"Staged {len(plan['files'])} files.")
     return plan

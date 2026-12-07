@@ -159,3 +159,34 @@ def test_new_supported_body_type_invalidates_the_character_cache(tmp_path: Path,
         json.dumps({"stamp": old_stamp, "characters": []}), encoding="utf-8"
     )
     assert launcher_api._unbuilt_characters()
+
+
+def test_an_edit_of_a_pack_opens_with_that_packs_folders(tmp_path: Path, monkeypatch):
+    import subprocess
+
+    from ap_modding import launcher_api, library, packs
+
+    monkeypatch.chdir(tmp_path)
+    mod = Path("workspace/mods/Maple")
+    mod.mkdir(parents=True)
+    Path("workspace/edits").mkdir()
+    Path("workspace/edits/Maple.blend").write_bytes(b"blend")
+    (mod / "mod.json").write_text(
+        json.dumps({"source_blend": str(Path("workspace/edits/Maple.blend").resolve())}),
+        encoding="utf-8",
+    )
+    pack = packs.create("Mild", packs.DEFAULT, ["Maple"])
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **kw: started.append(command))
+    monkeypatch.setattr(library, "find_blender", lambda: Path("blender.exe"))
+
+    # the pencil passes the file: its pack follows from where the file is
+    launcher_api.edit(None, file=str(pack.edits / "Maple.blend"), log=lambda _: None)
+    command = started[-1]
+    assert command[command.index("--mods") + 1] == str(pack.mods.resolve())
+    assert command[command.index("--edits") + 1] == str(pack.edits.resolve())
+    assert command[command.index("--pack-file") + 1] == str(pack.file.resolve())
+
+    launcher_api.edit(None, file="workspace/edits/Maple.blend", log=lambda _: None)
+    command = started[-1]
+    assert command[command.index("--mods") + 1] == str(Path("workspace/mods").resolve())

@@ -155,14 +155,31 @@
     <Border x:Name="EditsPanel" HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="380" Margin="0,84,22,118" CornerRadius="12" Background="#D90E1B28" BorderBrush="#4D8DA2AF" BorderThickness="1" Padding="22,16,16,14">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Grid>
-          <TextBlock Text="Your edits" FontFamily="Palatino Linotype" FontSize="22" Foreground="#F3E9D4" VerticalAlignment="Center"/>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <TextBlock x:Name="EditsCount" FontSize="11" Foreground="#93A6B3" VerticalAlignment="Center" Margin="0,0,6,0"/>
-            <Button x:Name="AllEdits" Content="All" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0" ToolTip="Load every edit (the newest one per outfit)"/>
-            <Button x:Name="NoEdits" Content="None" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0"/>
+        <StackPanel>
+          <Grid>
+            <!-- Packs: each a set of edits of its own; the arrows switch between them. -->
+            <StackPanel x:Name="PackSwitcher" Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent" ToolTip="Your packs: each has its own edits. The arrows (or the mouse wheel here) switch packs.">
+              <Button x:Name="PackPrev" Style="{StaticResource IconButton}" Width="24" Height="30" Margin="-8,0,0,0" ToolTip="Previous pack">
+                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76B;" FontSize="12" Foreground="#E2CE9F"/>
+              </Button>
+              <TextBlock x:Name="PackName" Text="My edits" FontFamily="Palatino Linotype" FontSize="22" Foreground="#F3E9D4" VerticalAlignment="Center" Margin="2,0" MaxWidth="160" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="PackNext" Style="{StaticResource IconButton}" Width="24" Height="30" ToolTip="Next pack">
+                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE76C;" FontSize="12" Foreground="#E2CE9F"/>
+              </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <TextBlock x:Name="EditsCount" FontSize="11" Foreground="#93A6B3" VerticalAlignment="Center" Margin="0,0,6,0"/>
+              <Button x:Name="AllEdits" Content="All" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0" ToolTip="Load every edit (the newest one per outfit)"/>
+              <Button x:Name="NoEdits" Content="None" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0"/>
+            </StackPanel>
+          </Grid>
+          <StackPanel Orientation="Horizontal" Margin="-7,0,0,0">
+            <Button x:Name="PackNew" Content="New pack" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0" ToolTip="A new pack: copies of the ticked edits (or none), to change without touching these"/>
+            <Button x:Name="PackGroups" Content="Groups" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0" ToolTip="Give many characters the settings of one edit (a template), e.g. one group per body type"/>
+            <Button x:Name="ChangeAll" Content="Change for all" FontSize="11" Padding="7,3" Foreground="#E2CE9F" Background="Transparent" BorderThickness="0" ToolTip="Set a few settings (e.g. chest damping) in many edits at once; everything else stays"/>
+            <Button x:Name="PackDelete" Content="Delete pack" FontSize="11" Padding="7,3" Foreground="#93A6B3" Background="Transparent" BorderThickness="0" ToolTip="Delete this pack and its edits (My edits stays)"/>
           </StackPanel>
-        </Grid>
+        </StackPanel>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
           <StackPanel x:Name="EditList" Margin="0,0,8,0"/>
         </ScrollViewer>

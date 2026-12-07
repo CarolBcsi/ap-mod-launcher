@@ -53,6 +53,28 @@ apmod preset <name> Terara Mitty     # only some characters (names or ids)
 
 Fine-tune single characters afterwards in Blender and use **Export mod** again.
 
+### Packs and groups
+
+`src\ap_modding\packs.py`: a pack is a set of edits of its own. "My edits" is
+`workspace\mods` + `workspace\edits`; every other pack has `workspace\packs\<pack>\mods`,
+`\edits` and `pack.json` (its groups). The launcher passes `--pack` with every call;
+`apply` records the pack in the build's selection, `edit` opens the editor with the
+pack's folders and `--pack-file`.
+
+- Settings are read and set in background Blender (`blender\edit_settings.py`: `read`,
+  `changes` = only the values named, `preset` = everything), several edits at once;
+  edits made from one .blend run one after another.
+- A group: a template edit and members. A member that has not had the template yet gets
+  all of it; the others get only what changed in the template since the last update
+  (`sent` snapshot, `synced` members), so their own tweaks stay.
+- Change for all (`launcher_api change-all`, settings on stdin) and the editor's
+  **Apply to other edits** (changes since the edit was opened) send partial settings.
+- Builds: `selection.build_selection` builds the edits without a valid cache in
+  parallel processes first (`build_workers`: cores and free memory). Caches are by
+  edit name in My edits and by folder in other packs, and each also carries a content
+  key without the name, date and .blend path, so a pack's copies reuse the builds of
+  their originals (`remember_contents` when a pack is made).
+
 In Blender, install `blender\ap_mod_tools.py` (Preferences > Add-ons > Install
 from Disk), open the .blend, press N and use the **AP Mod** tab:
 
@@ -396,7 +418,8 @@ src/ap_modding/
                     messages, account screens (from the database)
   english_dll.py    the In-game English: our DLL (dll\) prepared with the translation,
                     loaded into the game after it starts; live translation
-  selection.py      build any combination of mods + English
+  selection.py      build any combination of mods + English (in parallel, cached)
+  packs.py          packs of edits, groups with a template, Change for all
   installer.py      install with backup, status, restore, launch
   launcher_api.py   back end of the launcher window (launcher\App.cs)
   launcher.py       the simple Tk launcher

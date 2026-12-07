@@ -3,6 +3,7 @@
 Started by the AP Mod Launcher (Edit):
   blender --factory-startup CHARACTER.blend --python blender/ap_editor.py --
       --name NAME --mods DIR --presets DIR --edits DIR [--motions DIR] [--title TEXT]
+      [--pack-file PACK.json]
 
 - Right mouse drag rotates, left mouse drag pans, the wheel zooms. Nothing can be selected,
   moved or deleted by accident; every other bar, menu and panel is hidden.
@@ -14,6 +15,7 @@ Started by the AP Mod Launcher (Edit):
 
 import argparse
 import importlib.util
+import json
 import os
 import sys
 
@@ -26,6 +28,7 @@ def _parse():
     parser = argparse.ArgumentParser()
     for name in ("name", "mods", "presets", "edits", "motions", "title"):
         parser.add_argument(f"--{name}", default="")
+    parser.add_argument("--pack-file", default="")  # the pack's pack.json (its groups)
     return parser.parse_known_args(
         sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     )[0]
@@ -294,14 +297,224 @@ class AP_PT_editor_parts(EditorPanel, bpy.types.Panel):
         tools.draw_parts(self.layout)
 
 
+# =========================================================================== apply to others
+# The settings when this edit was opened; Apply my changes sends what differs from them (only
+# those settings: every other setting of the other edits, their own tweaks too, stays).
+OPENED = [None]
+SHARE = {"queue": [], "running": [], "done": 0, "total": 0, "failed": [], "file": ""}
+
+
+def pack_groups():
+    try:
+        with open(ARGS.pack_file, encoding="utf-8") as fh:
+            return json.load(fh).get("groups", [])
+    except (OSError, ValueError):
+        return []
+
+
+def fill_share_targets(scene):
+    """Every other edit of this pack, to tick for Apply my changes."""
+    scene.ap_share_targets.clear()
+    if not ARGS.mods or not os.path.isdir(ARGS.mods):
+        return
+    for name in sorted(os.listdir(ARGS.mods), key=str.casefold):
+        manifest = os.path.join(ARGS.mods, name, "mod.json")
+        if name == scene.ap_mod_name or name.endswith((".saving", ".old")):
+            continue
+        try:
+            with open(manifest, encoding="utf-8") as fh:
+                blend = json.load(fh).get("source_blend", "")
+        except (OSError, ValueError):
+            continue
+        if ARGS.edits and os.path.exists(edit_file(name)):
+            blend = edit_file(name)  # its own file (packs.Pack.blend chooses the same)
+        if not blend or not os.path.exists(blend) or same_file(blend, bpy.data.filepath or ""):
+            continue
+        item = scene.ap_share_targets.add()
+        item.name, item.blend = name, blend
+
+
+def current_changes(scene):
+    if OPENED[0] is None:
+        return {}
+    return tools.settings_changes(OPENED[0], tools.preset_data(scene))
+
+
+def describe_changes(changes):
+    labels = {k: v[0] if isinstance(v, tuple) else k for k, v in tools.SLIDERS.items()}
+    bits = [str(labels.get(k, k)).replace("_", " ") for k in changes.get("sliders", {})]
+    for section in ("physics", "zones"):
+        for part, values in changes.get(section, {}).items():
+            bits += [f"{part} {tools.PHYSICS.get(k, (k,))[0].lower()}" for k in values]
+    return bits
+
+
+class AP_ShareTarget(bpy.types.PropertyGroup):
+    on: bpy.props.BoolProperty(name="Apply", default=False)
+    blend: bpy.props.StringProperty()
+
+
+class AP_UL_share_targets(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property):
+        layout.prop(item, "on", text=item.name)
+
+
+class AP_OT_share_tick(bpy.types.Operator):
+    bl_idname = "ap.share_tick"
+    bl_label = "Tick"
+    bl_description = "Tick these edits for Apply my changes"
+    group: bpy.props.StringProperty()  # a group's name; "" with every=True/False: all or none
+    every: bpy.props.BoolProperty(default=True)
+
+    def execute(self, context):
+        scene = context.scene
+        if self.group:
+            group = next((g for g in pack_groups() if g["name"] == self.group), None)
+            names = set(group["members"]) | {group["template"]} if group else set()
+            for item in scene.ap_share_targets:
+                item.on = item.name in names
+        else:
+            for item in scene.ap_share_targets:
+                item.on = self.every
+        return {"FINISHED"}
+
+
+def _share_step():
+    """Timer: keep a few background Blender processes running until every edit is done."""
+    import subprocess
+
+    still = []
+    for name, proc, log_path, blend in SHARE["running"]:
+        if proc.poll() is None:
+            still.append((name, proc, log_path, blend))
+            continue
+        SHARE["done"] += 1
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as fh:
+                failed = proc.returncode != 0 or "AP FAILED" in fh.read()
+        except OSError:
+            failed = True
+        if failed:
+            SHARE["failed"].append(name)
+    SHARE["running"] = still
+    workers = max(1, min(4, (os.cpu_count() or 2) // 4))
+    while SHARE["queue"] and len(SHARE["running"]) < workers:
+        open_now = {os.path.normcase(os.path.abspath(r[3])) for r in SHARE["running"]}
+        free = [
+            i
+            for i, (_, b) in enumerate(SHARE["queue"])
+            if os.path.normcase(os.path.abspath(b)) not in open_now
+        ]
+        if not free:  # the rest wait for a file another job has open
+            break
+        name, blend = SHARE["queue"].pop(free[0])
+        log_path = os.path.join(os.path.dirname(SHARE["file"]), f"{name}.log")
+        with open(log_path, "w", encoding="utf-8") as out:
+            proc = subprocess.Popen(
+                [bpy.app.binary_path, "--background", "--factory-startup",
+                 "--python-exit-code", "1", blend,
+                 "--python", os.path.join(HERE, "edit_settings.py"), "--",
+                 tools.__file__, "changes", SHARE["file"], name, ARGS.mods],
+                stdout=out, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+        SHARE["running"].append((name, proc, log_path, blend))
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            area.tag_redraw()
+    return 0.5 if SHARE["running"] or SHARE["queue"] else None
+
+
+class AP_OT_share_apply(bpy.types.Operator):
+    bl_idname = "ap.share_apply"
+    bl_label = "Apply my changes"
+    bl_description = (
+        "Set the settings you changed since opening this edit in the ticked edits too "
+        "(only those settings: everything else of theirs stays). They are saved at once"
+    )
+
+    def execute(self, context):
+        import tempfile
+
+        scene = context.scene
+        if SHARE["running"] or SHARE["queue"]:
+            self.report({"WARNING"}, "Still applying the last changes")
+            return {"CANCELLED"}
+        changes = current_changes(scene)
+        targets = [(t.name, t.blend) for t in scene.ap_share_targets if t.on]
+        if not changes:
+            self.report({"ERROR"}, "Nothing changed since you opened this edit")
+            return {"CANCELLED"}
+        if not targets:
+            self.report({"ERROR"}, "Tick the edits to change first")
+            return {"CANCELLED"}
+        folder = tempfile.mkdtemp(prefix="ap-share-")
+        SHARE["file"] = os.path.join(folder, "changes.json")
+        with open(SHARE["file"], "w", encoding="utf-8") as fh:
+            json.dump(changes, fh)
+        SHARE.update(queue=list(targets), running=[], done=0, total=len(targets), failed=[])
+        bpy.app.timers.register(_share_step, first_interval=0.05)
+        self.report({"INFO"}, f"Applying to {len(targets)} edits in the background")
+        return {"FINISHED"}
+
+
+class AP_PT_editor_share(EditorPanel, bpy.types.Panel):
+    bl_label = "Apply to other edits"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        scene = context.scene
+        layout = self.layout
+        bits = describe_changes(current_changes(scene))
+        col = layout.column(align=True)
+        if bits:
+            col.label(text="Changed since you opened this edit:")
+            for i in range(0, min(len(bits), 12), 3):
+                col.label(text="   " + ", ".join(bits[i : i + 3]))
+            if len(bits) > 12:
+                col.label(text=f"   and {len(bits) - 12} more")
+        else:
+            col.label(text="Change a setting, then send it to other edits", icon="INFO")
+        if not scene.ap_share_targets:
+            layout.label(text="This pack has no other edits yet")
+            return
+        row = layout.row(align=True)
+        row.operator("ap.share_tick", text="All").every = True
+        row.operator("ap.share_tick", text="None").every = False
+        for group in pack_groups():
+            op = layout.operator("ap.share_tick", text=f"Group: {group['name']}", icon="GROUP")
+            op.group = group["name"]
+        layout.template_list(
+            "AP_UL_share_targets", "", scene, "ap_share_targets", scene, "ap_share_index", rows=6
+        )
+        busy = bool(SHARE["running"] or SHARE["queue"])
+        row = layout.row()
+        row.scale_y = 1.3
+        row.enabled = not busy and bool(bits)
+        ticked = sum(t.on for t in scene.ap_share_targets)
+        row.operator("ap.share_apply", text=f"Apply my changes to {ticked} edits", icon="DUPLICATE")
+        if SHARE["total"]:
+            text = f"Changed {SHARE['done']} of {SHARE['total']}"
+            if busy:
+                text += " ..."
+            layout.label(text=text, icon="TIME" if busy else "CHECKMARK")
+            if SHARE["failed"]:
+                layout.label(text="Failed: " + ", ".join(SHARE["failed"]), icon="ERROR")
+
+
 CLASSES = (
     AP_OT_editor_save,
+    AP_ShareTarget,
+    AP_UL_share_targets,
+    AP_OT_share_tick,
+    AP_OT_share_apply,
     AP_PT_editor,
     AP_PT_editor_shape,
     AP_PT_editor_clothes,
     AP_PT_editor_jiggle,
     AP_PT_editor_motion,
     AP_PT_editor_parts,
+    AP_PT_editor_share,
 )
 
 
@@ -472,11 +685,16 @@ def prepare_scene():
         obj.select_set(False)
     bpy.context.view_layer.objects.active = None  # Blender's own Item tab has nothing to show
     tools.autoload_motions(reload=True)
+    if tools.game_meshes() and scene.ap_ready:  # what "Apply my changes" compares with
+        OPENED[0] = tools.preset_data(scene)
+    fill_share_targets(scene)
 
 
 def main():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    bpy.types.Scene.ap_share_targets = bpy.props.CollectionProperty(type=AP_ShareTarget)
+    bpy.types.Scene.ap_share_index = bpy.props.IntProperty()
     hide_other_panels()
     prepare_scene()
     if save_with_blender not in bpy.app.handlers.save_post:

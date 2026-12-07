@@ -117,3 +117,56 @@ def test_edits_built_together_are_reused_until_one_changes(tmp_path: Path, monke
     (folders["PlayerMaid"] / "mesh.npz").write_bytes(b"changed")
     selection._build_together_cached(install, None, planned, quiet)
     assert len(builds) == 2
+
+
+def test_a_copy_of_an_edit_reuses_its_build(tmp_path: Path):
+    from ap_modding.selection import _content_key, _reuse
+
+    install = GameInstall(tmp_path)
+    pack = install.data_dir / "StreamingAssets" / ".res" / "default_package" / "pack.r"
+    pack.parent.mkdir(parents=True)
+    pack.write_bytes(b"xORIGINALy")
+    ref = BundleRef("buildin", "pack.r", 1, 8)
+    folders = {}
+    for name in ("mine", "copy"):
+        folders[name] = tmp_path / name
+        folders[name].mkdir()
+        (folders[name] / "mesh.npz").write_bytes(b"same mesh")
+    mine = SimpleNamespace(
+        dir=folders["mine"],
+        mod={"name": "Maple", "source_blend": "a.blend", "edits": [{"file": "mesh.npz"}]},
+    )
+    copy = SimpleNamespace(
+        dir=folders["copy"],
+        mod={"name": "Maple", "source_blend": "packs/b.blend", "edits": [{"file": "mesh.npz"}]},
+    )
+    assert _model_source_key(mine) != _model_source_key(copy)
+    assert _content_key(mine) == _content_key(copy)
+    cache = tmp_path / "cache"
+    _save_model_cache(
+        install, cache / "mine", _model_source_key(mine), {ref: b"built"}, _content_key(mine)
+    )
+
+    bundles, copied = _reuse(install, cache / "copy", _model_source_key(copy), _content_key(copy))
+    assert bundles == {ref: b"built"} and copied
+    bundles, copied = _reuse(install, cache / "copy", _model_source_key(copy), _content_key(copy))
+    assert bundles == {ref: b"built"} and not copied  # it has its own now
+
+    (folders["copy"] / "mesh.npz").write_bytes(b"changed in the pack")
+    assert _reuse(install, cache / "copy", _model_source_key(copy), _content_key(copy))[0] is None
+
+
+def test_cache_names_are_by_name_except_for_edits_of_a_pack(tmp_path: Path, monkeypatch):
+    from ap_modding.selection import _cache_name
+
+    monkeypatch.chdir(tmp_path)
+    for folder in ("workspace/mods/Maple", "workspace/packs/Mild/mods/Maple"):
+        Path(folder).mkdir(parents=True)
+        (Path(folder) / "mod.json").write_text("{}", encoding="utf-8")
+    switch = SimpleNamespace(dir=Path("."), mod={})  # the transparency switch: no folder
+    assert _cache_name("global transparency settings", switch) == "global transparency settings"
+    mine = SimpleNamespace(dir=Path("workspace/mods/Maple"), mod={})
+    assert _cache_name("Maple", mine) == "Maple"
+    copy = SimpleNamespace(dir=Path("workspace/packs/Mild/mods/Maple"), mod={})
+    expected = Path("workspace/packs/Mild/mods/Maple").resolve().as_posix()
+    assert _cache_name("Maple", copy) == expected

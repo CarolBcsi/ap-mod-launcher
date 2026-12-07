@@ -47,10 +47,28 @@ EDIT A CHARACTER
      Presets: save a look and apply it to other characters
 3. Type a name at the top and press Save (or Ctrl+S). Close the editor when done.
    The pencil next to an edit in the launcher opens it again.
+4. Apply to other edits (at the bottom of the editor): the settings you changed since
+   opening this edit are set in the edits you tick (or a group's members) as well;
+   everything else of theirs stays.
+
+
+PACKS AND GROUPS
+A pack is a set of edits of its own. My edits is the first; the arrows next to the
+pack's name (or the mouse wheel there) switch packs, and Start plays the pack shown.
+- New pack: copies of the ticked edits (or none). Changing them leaves the other packs
+  as they are, so you can keep a mild pack and a strong one.
+- Groups: one edit is the template, the members get its settings (body sliders, jiggle,
+  physics), e.g. one group per body type. Members can be edits of the pack or characters
+  without one (they become new edits). The first update gives the members everything;
+  later, Update members sends only what you changed in the template since, so a member
+  you tweaked by itself keeps its other settings.
+- Change for all: pick settings and values (e.g. Chest jiggle Damping 0.08) and set them
+  in the ticked edits or all edits of the pack. Nothing else changes.
+Start builds several edits at a time, and only edits that changed.
 
 
 PLAY
-1. Switch your edits on under "Your edits" (one edit per outfit).
+1. Switch your edits on in the pack shown on the right (one edit per outfit).
 2. English translation, Remove skirts, Remove tails and Character Transparency apply to
    the whole session (for the two English translations see ENGLISH below).
    Character Transparency off: all characters no longer turn see-through

@@ -4536,6 +4536,75 @@ def apply_preset_data(scene, data):
     schedule_preview_refresh()
 
 
+def settings_changes(before, after, tolerance=1e-6):
+    """The values that differ between two preset_data snapshots, as a partial preset
+    (only changed sliders, zone settings and physics values)."""
+
+    def differs(a, b):
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(a - b) > tolerance
+        return a != b
+
+    out = {}
+    sliders = {
+        k: v
+        for k, v in after.get("sliders", {}).items()
+        if k not in before.get("sliders", {}) or differs(before["sliders"][k], v)
+    }
+    if sliders:
+        out["sliders"] = sliders
+    for section in ("zones", "physics"):
+        changed = {}
+        for name, values in after.get(section, {}).items():
+            old = before.get(section, {}).get(name, {})
+            diff = {k: v for k, v in values.items() if k not in old or differs(old[k], v)}
+            if diff:
+                changed[name] = diff
+        if changed:
+            out[section] = changed
+    return out
+
+
+def apply_changes(scene, changes):
+    """Set only the values a partial preset names (settings_changes) and rebuild shape and
+    the zones they touch; every other setting of this character keeps its value."""
+    sliders = dict(changes.get("sliders", {}))
+    for old, new in RENAMED.items():
+        if old in sliders and new not in sliders:
+            sliders[new] = 1.0 - sliders.pop(old)
+    if sliders.get("chest_size", 1.0) > CHEST_MAX + 1e-6:
+        scene.ap_chest_large = True
+    for key, value in sliders.items():
+        if key in SLIDERS:
+            setattr(scene, f"ap_{key}", value)
+    touched = set()
+    for part, values in changes.get("physics", {}).items():
+        if part not in PHYSICS_PARTS:
+            continue
+        for key, value in values.items():
+            if key == "axis" and value in LIMIT_AXES:
+                setattr(scene, f"ap_phys_{part}_axis", value)
+            elif key in PHYSICS:
+                setattr(scene, f"ap_phys_{part}_{key}", value)
+        touched.add(part)  # e.g. Impact reach moves a zone's jiggle bones
+    for zone, cfg in changes.get("zones", {}).items():
+        if zone not in ZONES:
+            continue
+        if "on" in cfg and not cfg["on"] and getattr(scene, f"ap_jz_{zone}"):
+            remove_zone(zone)
+            setattr(scene, f"ap_jz_{zone}", False)
+        if "amount" in cfg:
+            setattr(scene, f"ap_ja_{zone}", cfg["amount"])
+        if cfg.get("on"):
+            setattr(scene, f"ap_jz_{zone}", True)
+        touched.add(zone)
+    for zone in ZONES:
+        if zone in touched and getattr(scene, f"ap_jz_{zone}"):
+            apply_zone(zone)
+    recompute()
+    schedule_preview_refresh()
+
+
 def save_preset(scene, name):
     folder = preset_folder(scene)
     os.makedirs(folder, exist_ok=True)

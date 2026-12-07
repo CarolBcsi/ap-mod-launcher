@@ -117,3 +117,10 @@ def test_windows_update_wrapper_does_not_quote_a_trailing_backslash():
     assert '"%~dp0." "%~f1"' in wrapper
     assert '"%~dp0" "%~1"' not in wrapper
     assert "This can take a few minutes" in wrapper
+
+
+def test_release_ships_every_blender_script():
+    from tools.build_release import BLENDER_SCRIPTS, REPO
+
+    scripts = {path.name for path in (REPO / "blender").glob("*.py")}
+    assert scripts <= set(BLENDER_SCRIPTS)

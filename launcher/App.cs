@@ -80,6 +80,11 @@ namespace ApModding.Launcher {
             if (mode == "update") controller.ShowUpdate("0.9.99");
             double width = 1120, height = 660;
             var scene = (FrameworkElement)controller.Window.Content;
+            if (mode == "newpack" || mode == "groups" || mode == "changeall") {   // a pack window (Packs.cs)
+                scene = new Border { Background = new SolidColorBrush(Color.FromRgb(14, 27, 40)), Child = controller.PreviewDialog(mode) };
+                scene.Resources.MergedDictionaries.Add(controller.Window.Resources);
+                width = mode == "groups" ? 800 : 560; scene.Width = width; scene.Measure(new Size(width, 2000)); height = Math.Ceiling(scene.DesiredSize.Height);
+            }
             scene.Width = width; scene.Height = height;
             scene.Measure(new Size(width, height)); scene.Arrange(new Rect(0, 0, width, height)); scene.UpdateLayout();
             if (mode == "updates") ((FrameworkElement)controller.Window.FindName("CheckUpdates")).BringIntoView();
@@ -109,6 +114,8 @@ namespace ApModding.Launcher {
         public bool TranslationAutoUpdate = true;   // download a newer translation at start
         public string TranslationSource = "";        // where it comes from ("": ph1st's repository)
         public bool LiveTranslation;         // translate missing lines while playing (In-game)
+        public string Pack = "";             // the pack shown and played ("": My edits)
+        public Dictionary<string, string[]> PackEdits = new Dictionary<string, string[]>();   // the other packs' ticked edits
     }
 
     // The last step of a launcher update (src/ap_modding/selfupdate.py downloads and checks it
@@ -281,6 +288,7 @@ namespace ApModding.Launcher {
     // Runs `python -m ap_modding.launcher_api ...` and reads its LOG / RESULT / FAIL lines.
     public static class Backend {
         public static string Root, Python, Game = "";
+        public static string Pack = "";   // the chosen pack ("": My edits), added to every call
         public static string Workspace { get { return Path.Combine(Root, "workspace"); } }
         public static string LogPath { get { return Path.Combine(Workspace, "launcher", "launcher.log"); } }
         static readonly object logLock = new object();
@@ -310,6 +318,7 @@ namespace ApModding.Launcher {
         // input: one line for the tool's standard input (a translator key: never an argument,
         // so it is not in the command line or the log)
         public static Dictionary<string, object> RunNow(IList<string> args, Action<string> progress, string input = null) {
+            if (!String.IsNullOrEmpty(Pack) && !args.Contains("--pack")) args = args.Concat(new[] { "--pack", Pack }).ToList();
             var info = new ProcessStartInfo(Python, "-X utf8 -m ap_modding.launcher_api " + String.Join(" ", args.Select(Quote))) {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
                 RedirectStandardInput = input != null,
@@ -371,6 +380,8 @@ namespace ApModding.Launcher {
                 if (value.Game == null) value.Game = "";
                 if (value.Edits == null) value.Edits = new string[0];
                 if (value.Remove == null) value.Remove = new string[0];
+                if (value.Pack == null) value.Pack = "";
+                if (value.PackEdits == null) value.PackEdits = new Dictionary<string, string[]>();
                 return value;
             } catch (Exception) { return new Settings(); }
         }
@@ -386,7 +397,7 @@ namespace ApModding.Launcher {
         public ToggleButton Row;
     }
 
-    public sealed class LauncherWindow {
+    public sealed partial class LauncherWindow {   // packs: Packs.cs
         public readonly Window Window;
         readonly bool preview;
         readonly Settings settings;
@@ -425,6 +436,7 @@ namespace ApModding.Launcher {
         public LauncherWindow(bool preview) {
             this.preview = preview;
             settings = Backend.LoadSettings();
+            Backend.Pack = settings.Pack;   // every call of the mod tools is about this pack
             using (var stream = File.OpenRead(Path.Combine(Backend.Root, "launcher", "MainWindow.xaml"))) Window = (Window)XamlReader.Load(stream);
             WindowChrome.SetWindowChrome(Window, new WindowChrome { CaptionHeight = 0, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(12), UseAeroCaptionButtons = false });
             string icon = Path.Combine(Backend.Root, "launcher", "App.ico");
@@ -449,6 +461,7 @@ namespace ApModding.Launcher {
             };
             Element<Button>("AllEdits").Click += (s, e) => TickAll(true);
             Element<Button>("NoEdits").Click += (s, e) => TickAll(false);
+            WirePacks();
             Element<Button>("OpenGame").Click += (s, e) => OpenFolder(Element<TextBox>("GamePath").Text);
             Element<Button>("OpenEdits").Click += (s, e) => OpenFolder(Path.Combine(Backend.Workspace, "mods"));
             Element<Button>("OpenLibrary").Click += (s, e) => OpenFolder(Path.Combine(Backend.Workspace, "characters"));
@@ -624,6 +637,7 @@ namespace ApModding.Launcher {
             FillTranslation(state.ContainsKey("translation") ? state["translation"] as Dictionary<string, object> : null, Backend.Text(state, "credits"));
             if (first) FillTranslator(state.ContainsKey("translator") ? state["translator"] as Dictionary<string, object> : null);
             FillPatch(state);
+            FillPacks(state);
             var current = Selection();
             if (first) {
                 if (!settings.Chosen && current != null) {   // the first time: what is installed now
@@ -647,7 +661,8 @@ namespace ApModding.Launcher {
                 Modified = Double.Parse(Backend.Text(m, "mtime") == "" ? "0" : Backend.Text(m, "mtime"), CultureInfo.InvariantCulture)
             }).ToList();
             bool same = list.Count == edits.Count && list.Zip(edits, (a, b) => a.Name == b.Name && a.Summary == b.Summary && a.Source == b.Source && a.Modified == b.Modified).All(x => x);
-            if (!same || first) BuildEditRows(list);
+            if (!same || first || packSwitched) BuildEditRows(list);   // packs share edit names
+            packSwitched = false;
             UpdateState();
         }
 
@@ -933,6 +948,7 @@ namespace ApModding.Launcher {
         }
 
         void FillCharacters(Dictionary<string, object> data) {
+            characterData = data;   // the groups window offers them as new members
             var box = Element<ComboBox>("CharacterChoice");
             box.Items.Clear();
             ComboBoxItem select = null;
@@ -999,7 +1015,7 @@ namespace ApModding.Launcher {
 
         void Busy(bool value) {
             Element<ProgressBar>("Activity").Visibility = value ? Visibility.Visible : Visibility.Hidden;
-            foreach (string name in new[] { "PrimaryButton", "EditButton", "RestoreButton", "BrowseGame", "AllEdits", "NoEdits", "ReloadArt" }) Element<Control>(name).IsEnabled = !value;
+            foreach (string name in new[] { "PrimaryButton", "EditButton", "RestoreButton", "BrowseGame", "AllEdits", "NoEdits", "ReloadArt", "PackPrev", "PackNext", "PackNew", "PackGroups", "ChangeAll", "PackDelete" }) Element<Control>(name).IsEnabled = !value;
             Element<FrameworkElement>("EditList").IsEnabled = !value;
         }
 
@@ -1035,10 +1051,10 @@ namespace ApModding.Launcher {
             ((Dictionary<string, object>)item.Tag)["prepared"] = "True";
         }
 
-        async Task<bool> Run(string title, List<string> args, string done) {
+        async Task<bool> Run(string title, List<string> args, string done, string input = null) {
             busy = true; Busy(true); Message(title, "Please wait a moment…"); Dot("#D6C49C");
             try {
-                var result = await Backend.Run(args, line => Window.Dispatcher.BeginInvoke(new Action(() => Message(title, line))));
+                var result = await Backend.Run(args, line => Window.Dispatcher.BeginInvoke(new Action(() => Message(title, line))), input);
                 lastResult = result;
                 busy = false; Busy(false);
                 if (result.ContainsKey("installed")) Fill(result, false);
