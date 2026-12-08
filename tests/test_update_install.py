@@ -124,3 +124,41 @@ def test_release_ships_every_blender_script():
 
     scripts = {path.name for path in (REPO / "blender").glob("*.py")}
     assert scripts <= set(BLENDER_SCRIPTS)
+
+
+def test_update_accepts_the_launcher_exe_dropped_instead_of_its_folder(tmp_path: Path):
+    source, target = tmp_path / "new", tmp_path / "old"
+    source.mkdir()
+    target.mkdir()
+    _release(source, "0.9.10", {"AP Mod Launcher.exe": b"new exe"})
+    _release(target, "0.9.9", {"AP Mod Launcher.exe": b"old exe"})
+
+    result = update(source, target / "AP Mod Launcher.exe")
+
+    assert result["replaced"] == 1
+    assert (target / "AP Mod Launcher.exe").read_bytes() == b"new exe"
+
+
+def test_update_explains_a_dropped_file_outside_an_install(tmp_path: Path):
+    import pytest
+
+    source = tmp_path / "new"
+    source.mkdir()
+    _release(source, "0.9.10", {"AP Mod Launcher.exe": b"new exe"})
+    shortcut = tmp_path / "desktop" / "AP Mod Launcher.lnk"
+    shortcut.parent.mkdir()
+    shortcut.write_bytes(b"shortcut")
+
+    with pytest.raises(ValueError, match="drop the folder"):
+        update(source, shortcut)
+    assert not list(shortcut.parent.glob(".ap-update-*"))
+
+
+def test_public_source_has_every_launcher_source_file_the_release_ships():
+    from tools.build_release import LAUNCHER_FILES, REPO
+    from tools.export_public import listed
+
+    public = {path.relative_to(REPO).as_posix() for path in listed()}
+    # App.ico is not source: build.ps1 draws it
+    sources = {f"launcher/{name}" for name in LAUNCHER_FILES if name != "App.ico"}
+    assert sources <= public

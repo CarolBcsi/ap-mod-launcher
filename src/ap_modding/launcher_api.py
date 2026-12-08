@@ -208,7 +208,7 @@ def catalog_ready(install) -> bool:
     return catalog_current(install, DEFAULT_CATALOG)
 
 
-def setup(install, log=print) -> dict:
+def setup(install, log=print, pack: str = "") -> dict:
     """First start, and after a game update: read the game's files into the catalog, then
     save the launcher backgrounds and the list of characters."""
     from ap_modding import catalog
@@ -226,7 +226,7 @@ def setup(install, log=print) -> dict:
     characters(install, log)
     prepare_all(install, log)
     log("Ready.")
-    return state(install)
+    return state(install, pack)
 
 
 def _prepare_entry(entry) -> tuple[str, list[str]]:
@@ -427,7 +427,7 @@ def apply(install, want: dict, launch_after: bool, log=print) -> dict:
             launch(install, log)
     elif patch is not None:
         log("The in-game English is loaded when the game starts from the launcher.")
-    result = state(install)
+    result = state(install, want.get("pack") or "")  # the pack shown, not My edits
     if loaded is not None:
         result["english_dll_result"] = loaded
     return result
@@ -552,7 +552,7 @@ def translation_scan(install, log=print) -> dict:
     }
 
 
-def restore(install, log=print) -> dict:
+def restore(install, log=print, pack: str = "") -> dict:
     from ap_modding import installer
 
     if installer.game_running():
@@ -564,7 +564,7 @@ def restore(install, log=print) -> dict:
         log(f"Restored {len(restored)} original file(s).")
         for path in skipped:
             log(f"  left alone (changed by the game since): {path}")
-    return state(install)
+    return state(install, pack)
 
 
 def launch(install, log=print) -> dict:
@@ -998,13 +998,13 @@ def main(argv=None) -> int:
             }
             result = apply(install, want, args.launch, log)
         elif args.command == "restore":
-            result = restore(install, log)
+            result = restore(install, log, args.pack)
         elif args.command == "launch":
             result = launch(install, log)
         elif args.command == "characters":
             result = characters(install, log)
         elif args.command == "setup":
-            result = setup(install, log)
+            result = setup(install, log, args.pack)
         elif args.command == "translation-scan":
             result = translation_scan(install, log)
         elif args.command == "english-start":  # as administrator (_start_with_english_dll)

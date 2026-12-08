@@ -637,7 +637,7 @@ namespace ApModding.Launcher {
             FillTranslation(state.ContainsKey("translation") ? state["translation"] as Dictionary<string, object> : null, Backend.Text(state, "credits"));
             if (first) FillTranslator(state.ContainsKey("translator") ? state["translator"] as Dictionary<string, object> : null);
             FillPatch(state);
-            FillPacks(state);
+            bool chosenPack = FillPacks(state);
             var current = Selection();
             if (first) {
                 if (!settings.Chosen && current != null) {   // the first time: what is installed now
@@ -655,6 +655,7 @@ namespace ApModding.Launcher {
                 syncing = false;
                 settings.Chosen = true;
             }
+            if (!chosenPack) { UpdateState(); return; }   // the edits of another pack: not shown
             var list = Backend.List(state, "mods").OfType<Dictionary<string, object>>().Select(m => new Edit {
                 Name = Backend.Text(m, "name"), Summary = Backend.Text(m, "summary"), Character = Backend.Text(m, "character"), Id = Backend.Text(m, "id"), ArtId = Backend.Text(m, "art_id"), Source = Backend.Text(m, "source"),
                 Outfit = Backend.List(m, "outfit").Select(o => (string)o).ToArray(),
@@ -1031,6 +1032,8 @@ namespace ApModding.Launcher {
             else if ((bool)want["english"]) args.Add("--english");
             var remove = (List<string>)want["remove"];
             if (remove.Count > 0) { args.Add("--remove"); args.AddRange(remove); }
+            // the pack whose edits are shown (and ticked): "" is My edits
+            args.Add("--pack"); args.Add(PackName() == DefaultPack ? "" : PackName());
             if (start) args.Add("--launch");
             englishStatus = "";
             if (await Run("STARTING", args, "GAME STARTED") && start) {

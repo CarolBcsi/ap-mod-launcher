@@ -49,3 +49,20 @@ def test_patching_refuses_a_pack_the_game_has_not_updated_yet(tmp_path: Path, mo
     patch = patchset.PatchSet(None)
     patch.splice(manifest, pack, {0: b"x"}, owner="test")
     assert patch.files[pack] == b"spliced"
+
+
+def test_patching_a_pack_the_game_no_longer_lists_is_not_a_pending_update(
+    tmp_path: Path, monkeypatch
+):
+    pack, manifest = tmp_path / "old.r", tmp_path / "catalog.bytes"
+    pack.write_bytes(b"left behind by an update")
+    manifest.write_bytes(b"catalog")
+    monkeypatch.setattr(patchset, "original_path", lambda install, path: path)
+    monkeypatch.setattr(
+        patchset.Manifest,
+        "parse",
+        classmethod(lambda cls, data: types.SimpleNamespace(pack_fingerprints=lambda: {})),
+    )
+    with pytest.raises(RuntimeError, match="not one of the game's files any more") as raised:
+        patchset.PatchSet(None).splice(manifest, pack, {0: b"x"}, owner="test")
+    assert not isinstance(raised.value, patchset.GameNotUpdated)

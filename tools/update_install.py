@@ -84,8 +84,25 @@ def progress(log, label: str, completed: int, total: int) -> None:
         log(f"{label}: {completed}/{total}")
 
 
+def install_folder(target: Path) -> Path:
+    """The existing install a dropped path means: the folder itself, or, for a file dropped
+    from it (usually AP Mod Launcher.exe), its folder."""
+    target = target.resolve()
+    if target.is_dir():
+        return target
+    folder = target.parent
+    if target.is_file() and (
+        (folder / MANIFEST).is_file() or (folder / "AP Mod Launcher.exe").is_file()
+    ):
+        return folder
+    raise ValueError(
+        f"{target} is not a launcher folder; drop the folder that holds AP Mod Launcher.exe "
+        "and workspace (not a file or a shortcut) onto Update existing install.bat"
+    )
+
+
 def update(source: Path, target: Path, dry_run: bool = False, log=print) -> dict:
-    source, target = source.resolve(), target.resolve()
+    source, target = source.resolve(), install_folder(target)
     if source == target:
         raise ValueError("source and existing install must be different folders")
     log("Reading update information...")
@@ -202,10 +219,9 @@ def main() -> int:
         )
     except Exception as exc:
         print(f"Update failed: {exc}", file=sys.stderr)
-        print(
-            "Close AP Mod Launcher and try again; your workspace was not touched.",
-            file=sys.stderr,
-        )
+        if isinstance(exc, OSError):
+            print("Close AP Mod Launcher and try again.", file=sys.stderr)
+        print("Your workspace was not touched.", file=sys.stderr)
         return 1
     verb = "would update" if args.dry_run else "updated"
     print(f"Successfully {verb} to {result['version']}; workspace preserved.")

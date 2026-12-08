@@ -101,12 +101,49 @@ def _remember_content(slot: Path, content: str) -> None:
         pass  # only a shortcut for copies
 
 
+class _InCatalog:
+    """Whether bundles are where the game's catalog has them now (the catalog is read again
+    after every game update). A game update can move assets to a new pack and leave the old
+    pack on disk unchanged: a build cached from the old pack must not be used then (the game
+    no longer reads it). Packs are looked up once each."""
+
+    def __init__(self, catalog: Path):
+        self.catalog = Path(catalog)
+        self.known: dict[str, set] = {}
+
+    def __call__(self, refs) -> bool:
+        refs = list(refs)
+        new = sorted({ref.pack for ref in refs} - self.known.keys())
+        if new:
+            if not self.catalog.is_file():
+                return False
+            import sqlite3
+
+            db = sqlite3.connect(self.catalog)
+            try:
+                for start in range(0, len(new), 500):
+                    chunk = new[start : start + 500]
+                    found = {pack: set() for pack in chunk}
+                    rows = db.execute(
+                        "SELECT src, pack, offset, size FROM bundle WHERE pack IN "
+                        f"({','.join('?' * len(chunk))})",
+                        chunk,
+                    )
+                    for src, pack, offset, size in rows:
+                        found[pack].add((src, offset, size))
+                    self.known.update(found)
+            finally:
+                db.close()
+        return all((ref.src, ref.offset, ref.size) in self.known[ref.pack] for ref in refs)
+
+
 def _reuse(
-    install: GameInstall, slot: Path, source_key: str, content: str
+    install: GameInstall, slot: Path, source_key: str, content: str, current=None
 ) -> tuple[dict | None, bool]:
     """Bundles for this build from its own cache, else from a cache of the same content
-    (copied into its own). (bundles or None, whether copied)."""
-    cached = _load_model_cache(install, slot, source_key)
+    (copied into its own). (bundles or None, whether copied). current: _InCatalog, to
+    reuse only builds of bundles the game still reads."""
+    cached = _load_model_cache(install, slot, source_key, current)
     if cached is not None:
         _remember_content(slot, content)
         return cached, False
@@ -120,7 +157,7 @@ def _reuse(
                 continue
             if meta.get("content") != content:
                 continue
-            bundles = _load_model_cache(install, other, meta.get("source", ""))
+            bundles = _load_model_cache(install, other, meta.get("source", ""), current)
             if bundles is None:
                 continue
             try:
@@ -152,11 +189,16 @@ def _record_ref(record: dict) -> BundleRef:
     return BundleRef(src, pack, int(record["offset"]), int(record["size"]))
 
 
-def _load_model_cache(install: GameInstall, slot: Path, source_key: str) -> dict | None:
-    """Previously rebuilt bundles, only if inputs and their original game bytes still match."""
+def _load_model_cache(
+    install: GameInstall, slot: Path, source_key: str, current=None
+) -> dict | None:
+    """Previously rebuilt bundles, only if inputs and their original game bytes still match
+    (and, with current, the bundles are still where the game's catalog has them)."""
     try:
         meta = json.loads((slot / "cache.json").read_text(encoding="utf-8"))
         if meta.get("schema") != 1 or meta.get("source") != source_key:
+            return None
+        if current is not None and not current(_record_ref(i["ref"]) for i in meta["bundles"]):
             return None
         out = {}
         for item in meta["bundles"]:
@@ -236,7 +278,7 @@ def _build_one_cached(
     bundle_workers: processes re-encrypting its bundles (None: as many as fit)."""
     source_key, content = _model_source_key(planned), _content_key(planned)
     slot = _cache_slot(_cache_name(cache_name, planned))
-    cached, copied = _reuse(install, slot, source_key, content)
+    cached, copied = _reuse(install, slot, source_key, content, _InCatalog(catalog))
     if cached is not None:
         how = "the same build of" if copied else "unchanged"
         log(f"Reusing {how} {cache_name} ({len(cached)} bundles).")
@@ -335,7 +377,7 @@ def _build_together_cached(
     the original game bundles) changed."""
     slot, digest, content = _together_keys(planned)
     names = " + ".join(name for name, _ in planned)
-    cached, copied = _reuse(install, slot, digest, content)
+    cached, copied = _reuse(install, slot, digest, content, _InCatalog(catalog))
     if cached is not None:
         how = "the same build of" if copied else "unchanged"
         log(f"Reusing {how} {names}, built together ({len(cached)} bundles).")
@@ -499,6 +541,7 @@ def _build_missing_in_parallel(
 ) -> None:
     """Build the edits without a valid cache several at a time (each in its own process).
     Anything that fails here is simply built afterwards in the usual one-by-one pass."""
+    current = _InCatalog(catalog)
     missing = [
         i
         for i, (name, builder) in enumerate(planned)
@@ -507,6 +550,7 @@ def _build_missing_in_parallel(
             _cache_slot(_cache_name(name, builder)),
             _model_source_key(builder),
             _content_key(builder),
+            current,
         )[0]
         is None
     ]

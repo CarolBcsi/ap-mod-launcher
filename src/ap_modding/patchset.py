@@ -59,7 +59,14 @@ class PatchSet:
         if manifest_path not in self._listed:  # the original catalog, not the working copy
             original = original_path(self.install, manifest_path).read_bytes()
             self._listed[manifest_path] = Manifest.parse(original).pack_fingerprints()
-        if self._listed[manifest_path].get(pack_path.stem) != (len(pack), zlib.crc32(pack)):
+        listed = self._listed[manifest_path].get(pack_path.stem)
+        if listed is None:  # not waiting for a download: the game no longer uses this file
+            raise RuntimeError(
+                f"{pack_path.name} is not one of the game's files any more (a game update "
+                "replaced it), but a build still uses it. Please report this with the "
+                "launcher log (Settings > Launcher log)."
+            )
+        if listed != (len(pack), zlib.crc32(pack)):
             raise GameNotUpdated(pack_path)
         new_pack, new_manifest = splice_pack(
             self.manifest(manifest_path), pack_path.stem, pack, replacements

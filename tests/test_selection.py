@@ -17,6 +17,24 @@ def _ref(n: int) -> BundleRef:
     return BundleRef("buildin", "pack.r", n, 1)
 
 
+def _catalog(folder: Path, *refs: BundleRef) -> Path:
+    """A game catalog listing these bundles (where the game reads them now)."""
+    import sqlite3
+
+    from ap_modding.catalog import SCHEMA
+
+    path = folder / "catalog.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    db.executemany(
+        "INSERT INTO bundle (src, pack, offset, size) VALUES (?, ?, ?, ?)",
+        [(r.src, r.pack, r.offset, r.size) for r in refs],
+    )
+    db.commit()
+    db.close()
+    return path
+
+
 def test_model_cache_is_per_edit_and_invalidated_by_its_own_file(tmp_path: Path):
     first = tmp_path / "first"
     second = tmp_path / "second"
@@ -109,13 +127,14 @@ def test_edits_built_together_are_reused_until_one_changes(tmp_path: Path, monke
     slot = lambda name: tmp_path / "cache" / name.replace(":", "")  # noqa: E731
     monkeypatch.setattr(selection, "_cache_slot", slot)
     quiet = lambda _: None  # noqa: E731
+    catalog = _catalog(tmp_path, BundleRef("buildin", "pack.r", 1, 8))
 
-    first = selection._build_together_cached(install, None, planned, quiet)
-    assert selection._build_together_cached(install, None, planned, quiet) == first
+    first = selection._build_together_cached(install, catalog, planned, quiet)
+    assert selection._build_together_cached(install, catalog, planned, quiet) == first
     assert len(builds) == 1  # the second start reused it
 
     (folders["PlayerMaid"] / "mesh.npz").write_bytes(b"changed")
-    selection._build_together_cached(install, None, planned, quiet)
+    selection._build_together_cached(install, catalog, planned, quiet)
     assert len(builds) == 2
 
 
@@ -170,3 +189,35 @@ def test_cache_names_are_by_name_except_for_edits_of_a_pack(tmp_path: Path, monk
     copy = SimpleNamespace(dir=Path("workspace/packs/Mild/mods/Maple"), mod={})
     expected = Path("workspace/packs/Mild/mods/Maple").resolve().as_posix()
     assert _cache_name("Maple", copy) == expected
+
+
+def test_cached_build_of_a_pack_the_game_moved_away_from_is_not_reused(tmp_path: Path):
+    import sqlite3
+
+    from ap_modding.catalog import SCHEMA
+    from ap_modding.selection import _InCatalog, _reuse
+
+    install = GameInstall(tmp_path)
+    folder = install.data_dir / "StreamingAssets" / ".res" / "default_package"
+    folder.mkdir(parents=True)
+    (folder / "old.r").write_bytes(b"xORIGINALy")  # left on disk, unchanged, by an update
+    ref = BundleRef("buildin", "old.r", 1, 8)
+    slot = tmp_path / "cache" / "abby"
+    _save_model_cache(install, slot, "source-key", {ref: b"rebuilt"}, "content")
+    catalog = tmp_path / "catalog.sqlite"
+    db = sqlite3.connect(catalog)
+    db.executescript(SCHEMA)
+    db.execute("INSERT INTO bundle (src, pack, offset, size) VALUES ('buildin', 'old.r', 1, 8)")
+    db.commit()
+
+    assert _reuse(install, slot, "source-key", "content", _InCatalog(catalog))[0] == {
+        ref: b"rebuilt"
+    }
+
+    db.execute("DELETE FROM bundle")  # the game update: the assets are in a new pack now
+    db.execute("INSERT INTO bundle (src, pack, offset, size) VALUES ('cache', 'new.r', 0, 8)")
+    db.commit()
+    db.close()
+    assert _reuse(install, slot, "source-key", "content", _InCatalog(catalog))[0] is None
+    copy = tmp_path / "cache" / "abby-copy"  # nor through a copy of the same content
+    assert _reuse(install, copy, "other-key", "content", _InCatalog(catalog))[0] is None

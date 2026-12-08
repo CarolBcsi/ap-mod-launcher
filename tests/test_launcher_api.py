@@ -190,3 +190,15 @@ def test_an_edit_of_a_pack_opens_with_that_packs_folders(tmp_path: Path, monkeyp
     launcher_api.edit(None, file="workspace/edits/Maple.blend", log=lambda _: None)
     command = started[-1]
     assert command[command.index("--mods") + 1] == str(Path("workspace/mods").resolve())
+
+
+def test_start_and_restore_answer_with_the_pack_they_were_for(monkeypatch):
+    """The launcher shows the state these return: My edits' state while a pack is shown
+    used to switch the launcher back to My edits (and Start then sent a pack's edits)."""
+    from ap_modding import installer, launcher_api
+
+    asked = []
+    monkeypatch.setattr(launcher_api, "state", lambda install, pack="": asked.append(pack) or {})
+    monkeypatch.setattr(installer, "status", lambda install: None)
+    launcher_api.restore(None, lambda _: None, "Vanilla")
+    assert asked == ["Vanilla"]
