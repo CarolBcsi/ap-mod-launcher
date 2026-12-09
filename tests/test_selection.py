@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -221,3 +222,21 @@ def test_cached_build_of_a_pack_the_game_moved_away_from_is_not_reused(tmp_path:
     assert _reuse(install, slot, "source-key", "content", _InCatalog(catalog))[0] is None
     copy = tmp_path / "cache" / "abby-copy"  # nor through a copy of the same content
     assert _reuse(install, copy, "other-key", "content", _InCatalog(catalog))[0] is None
+
+
+def test_the_launchers_remove_switches_skip_edits_that_keep_theirs(tmp_path: Path):
+    from ap_modding.selection import _plan
+
+    dirs = []
+    for name, extra in (("Terara", {}), ("Mitty", {"keep_tail": True})):
+        folder = tmp_path / name
+        folder.mkdir()
+        mod = {"name": name, "parts": [], "edits": [], **extra}
+        (folder / "mod.json").write_text(json.dumps(mod), encoding="utf-8")
+        dirs.append(folder)
+
+    planned = dict(_plan(None, dirs, ("skirt", "tail", "fade"), lambda _: None))
+
+    assert planned["Terara"].mod["remove_tail"] and planned["Terara"].mod["remove_skirt"]
+    assert "remove_tail" not in planned["Mitty"].mod  # kept: built with its tail
+    assert planned["Mitty"].mod["remove_skirt"]  # the skirt switch still applies

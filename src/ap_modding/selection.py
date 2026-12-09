@@ -444,8 +444,8 @@ def _plan(loader, mod_dirs: list[Path], remove: tuple, log=print) -> list[tuple[
         builder = ModBuilder(loader, mod_dir)
         # Character Transparency is the launcher's one switch (below), never set per edit
         builder.mod.pop("remove_fade", None)
-        for keyword in remove:
-            if keyword != "fade":
+        for keyword in remove:  # an edit can keep its skirt or tail (the editor's Clothes)
+            if keyword != "fade" and not builder.mod.get(f"keep_{keyword}"):
                 builder.mod[f"remove_{keyword}"] = True
         share_parts(builder, parts_owner, log)
         for part in edited_parts(builder.mod):

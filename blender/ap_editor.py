@@ -211,11 +211,15 @@ class AP_PT_editor_clothes(EditorPanel, bpy.types.Panel):
                 reset = row.operator("ap.reset_group", text="", icon="LOOP_BACK", emboss=False)
                 reset.group = "Clothes"
             col.prop(scene, "ap_remove_skirt", text="Remove skirt in the game")
+            if not scene.ap_remove_skirt:
+                col.prop(scene, "ap_keep_skirt", text=tools.KEEP_TEXT["skirt"])
             col.prop(scene, "ap_hide_skirt", text="Hide skirt here (to watch the body)")
         else:
             col.label(text="This outfit has no skirt controls", icon="INFO")
         if capabilities["tail"]:
             col.prop(scene, "ap_remove_tail", text="Remove tail in the game")
+            if not scene.ap_remove_tail:
+                col.prop(scene, "ap_keep_tail", text=tools.KEEP_TEXT["tail"])
         if not capabilities["clothes"]:
             col.label(text="No removable skirt or tail was found", icon="INFO")
 

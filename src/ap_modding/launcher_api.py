@@ -86,6 +86,9 @@ def mod_info(mod_dir: Path, characters: dict[str, tuple[str, str]]) -> dict:
     removed += [p for e in edits if e.get("action") == "remove_pieces" for p in e.get("labels", [])]
     if removed:
         bits.append("no " + ", ".join(sorted(set(removed))))
+    kept = [k for k in ("skirt", "tail") if mod.get(f"keep_{k}")]
+    if kept:  # with the launcher's "Remove ... on every edit" too
+        bits.append("keeps " + ", ".join(kept))
     info["summary"] = ", ".join(bits) or "no changes"
     missing = [e["file"] for e in edits if e.get("file") and not (mod_dir / e["file"]).exists()]
     if missing:

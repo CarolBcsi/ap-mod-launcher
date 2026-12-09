@@ -3665,6 +3665,10 @@ def _amount_update(self, context):
 
 SKIRT_MASK = "AP_view_skirt"
 SKIRT_MODIFIER = "AP hide skirt"
+KEEP_TEXT = {  # ap_keep_skirt / ap_keep_tail: exceptions to the launcher's switches
+    "skirt": "Keep skirt with \"Remove skirts on every edit\"",
+    "tail": "Keep tail with \"Remove tails on every edit\"",
+}
 
 
 def removable_bone(name, keyword):
@@ -4456,6 +4460,8 @@ def export_mod(name, out_root):
     for keyword in ("skirt", "tail"):
         if capabilities[keyword] and getattr(scene, f"ap_remove_{keyword}"):
             manifest[f"remove_{keyword}"] = True
+        elif capabilities[keyword] and getattr(scene, f"ap_keep_{keyword}"):
+            manifest[f"keep_{keyword}"] = True  # the launcher's switch leaves it on
     with open(os.path.join(out, "mod.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
     old = final + ".old"
@@ -4929,10 +4935,14 @@ class AP_PT_panel(bpy.types.Panel):
                 if capabilities["skirt"]:
                     box.prop(scene, "ap_hide_skirt", text="Hide skirt (Blender only)")
                     box.prop(scene, "ap_remove_skirt", text="Remove skirt in game")
+                    if not scene.ap_remove_skirt:
+                        box.prop(scene, "ap_keep_skirt", text=KEEP_TEXT["skirt"])
                 else:
                     box.label(text="This outfit has no skirt controls", icon="INFO")
                 if capabilities["tail"]:
                     box.prop(scene, "ap_remove_tail", text="Remove tail in game")
+                    if not scene.ap_remove_tail:
+                        box.prop(scene, "ap_keep_tail", text=KEEP_TEXT["tail"])
                 if not capabilities["clothes"]:
                     box.label(text="No removable skirt or tail was found", icon="INFO")
         layout.operator("ap.reset_sliders", icon="LOOP_BACK")
@@ -5128,6 +5138,19 @@ def register():
         default=False,
         update=_hide_skirt_update,
     )
+    for keyword in ("skirt", "tail"):  # exceptions to the launcher's "on every edit" switches
+        setattr(
+            S,
+            f"ap_keep_{keyword}",
+            bpy.props.BoolProperty(
+                name=f"Keep {keyword}",
+                description=(
+                    f"Keep this {keyword} in the game also when the launcher's "
+                    f"\"Remove {keyword}s on every edit\" is on"
+                ),
+                default=False,
+            ),
+        )
     S.ap_hide_skirt = bpy.props.BoolProperty(
         name="Hide skirt",
         description="Hide the skirt in Blender to see the body move (not exported)",
@@ -5183,6 +5206,8 @@ def unregister():
     delattr(S, "ap_hide_skirt")
     delattr(S, "ap_remove_skirt")
     delattr(S, "ap_remove_tail")
+    delattr(S, "ap_keep_skirt")
+    delattr(S, "ap_keep_tail")
     for prop in ("ap_preset", "ap_preset_name", "ap_preset_dir"):
         delattr(S, prop)
     for prop in (

@@ -202,3 +202,12 @@ def test_start_and_restore_answer_with_the_pack_they_were_for(monkeypatch):
     monkeypatch.setattr(installer, "status", lambda install: None)
     launcher_api.restore(None, lambda _: None, "Vanilla")
     assert asked == ["Vanilla"]
+
+
+def test_mod_info_tells_an_edit_keeps_its_tail(tmp_path: Path):
+    mod = tmp_path / "mods" / "keeps"
+    mod.mkdir(parents=True)
+    manifest = {"parts": [], "edits": [{"action": "shape", "mesh": "mesh_cloth"}]}
+    manifest["keep_tail"] = True
+    (mod / "mod.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert mod_info(mod, {})["summary"] == "body shape, keeps tail"
